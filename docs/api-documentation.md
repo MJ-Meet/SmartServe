@@ -1,6 +1,6 @@
 # SmartServe — API Documentation
 
-This document defines the REST API conventions, Phase 1 implemented endpoints, and planned API & Socket.IO contracts for future phases.
+This document defines the REST API conventions, Phase 1 / Migration 001 implemented endpoints, PostgreSQL/Supabase error mappings, and planned API & Socket.IO contracts for upcoming phases.
 
 ---
 
@@ -8,7 +8,8 @@ This document defines the REST API conventions, Phase 1 implemented endpoints, a
 
 - **Local Development Base URL:** `http://localhost:5000/api`
 - **Content-Type:** `application/json`
-- **Tenant Header (Multi-Restaurant Ready):** `X-Restaurant-Id` *(reserved for future tenant-scoped endpoints where applicable)*
+- **Authentication Header (Protected Routes):** `Authorization: Bearer <supabase_access_token>`
+- **Tenant Header (Restaurant-Scoped Routes):** `X-Restaurant-Id: <restaurant_uuid>` *(verified server-side against `public.restaurant_members` under RLS; omitted when no restaurant is selected)*
 
 ---
 
@@ -31,20 +32,41 @@ This document defines the REST API conventions, Phase 1 implemented endpoints, a
   "success": false,
   "error": {
     "code": "MACHINE_READABLE_ERROR_CODE",
-    "message": "Clear description of what failed"
+    "message": "Clear, sanitized description of what failed"
   }
 }
 ```
 
-> In `development` mode, error responses may also include a `stack` property for debugging. Stack traces are omitted in `production`.
+> Raw SQL, database internals, tokens, and secrets are never exposed in error payloads. Stack traces appear only in `development`.
 
 ---
 
-## 3. Phase 1 Endpoints (Implemented)
+## 3. PostgreSQL / Supabase Error Mappings (`errorHandler.js`)
+
+| Source Code / Hint | HTTP Status | API Error Code |
+| --- | --- | --- |
+| `23505` | `409` | `DUPLICATE_RESOURCE` |
+| `23503` | `400` | `FOREIGN_KEY_VIOLATION` |
+| `23502`, `23514`, `22023` | `400` | `VALIDATION_ERROR` |
+| `22P02` | `400` | `INVALID_IDENTIFIER` |
+| `42501` | `403` | `FORBIDDEN` |
+| `40P01` | `409` | `CONCURRENT_MODIFICATION` |
+| `PGRST116` | `404` | `RESOURCE_NOT_FOUND` |
+| `P0001` (`HINT: LAST_ACTIVE_OWNER_REQUIRED`) | `409` | `LAST_ACTIVE_OWNER_REQUIRED` |
+| `P0001` (`HINT: ACTIVE_MEMBERSHIPS_EXIST`) | `409` | `ACTIVE_MEMBERSHIPS_EXIST` |
+| `P0001` (`HINT: TARGET_PROFILE_INACTIVE`) | `409` | `TARGET_PROFILE_INACTIVE` |
+| `P0001` (`HINT: ACTIVE_OWNER_REQUIRED`) | `409` | `ACTIVE_OWNER_REQUIRED` |
+| `P0001` (`HINT: RESTAURANT_NOT_FOUND`) | `404` | `RESTAURANT_NOT_FOUND` |
+| `P0001` (`HINT: ACTIVE_MEMBERSHIP_NOT_FOUND`) | `404` | `ACTIVE_MEMBERSHIP_NOT_FOUND` |
+| `P0001` (unrecognized hint) | `400` | `DATABASE_RULE_VIOLATION` |
+
+---
+
+## 4. Implemented Endpoints
 
 ### Health Check
 
-Verifies that the Express API, Socket.IO gateway, and MongoDB connection layer are reachable and reports runtime status.
+Verifies Express API reachability, Socket.IO status, and Supabase API availability using only `SUPABASE_PUBLISHABLE_KEY` (never a secret key). Explicitly reports `schemaReady: null` (`schemaStatus: "not_checked"`) because unprivileged health probes do not inspect protected PostgreSQL tables.
 
 - **Endpoint:** `GET /api/health`
 - **Authentication:** Public
@@ -60,16 +82,20 @@ Verifies that the Express API, Socket.IO gateway, and MongoDB connection layer a
     "version": "0.1.0",
     "status": "ok",
     "environment": "development",
-    "timestamp": "2026-12-09T07:30:00.000Z",
+    "timestamp": "2026-12-09T09:15:00.000Z",
     "uptimeSeconds": 14,
     "architecture": {
       "multiTenantReady": true,
       "tenantHeader": "X-Restaurant-Id"
     },
     "database": {
+      "provider": "supabase-postgresql",
       "configured": true,
-      "status": "connected",
-      "readyState": 1
+      "apiStatus": "reachable",
+      "httpStatus": 200,
+      "schemaReady": null,
+      "schemaStatus": "not_checked",
+      "latencyMs": 38
     },
     "realtime": {
       "initialized": true,
@@ -79,34 +105,30 @@ Verifies that the Express API, Socket.IO gateway, and MongoDB connection layer a
 }
 ```
 
-#### Database `readyState` Reference
+#### `database.apiStatus` Values
 
-| Value | Label | Meaning |
-| --- | --- | --- |
-| `0` | `disconnected` | No active MongoDB connection (or `MONGODB_URI` not set in dev) |
-| `1` | `connected` | Connected to MongoDB Atlas |
-| `2` | `connecting` | Connection handshake in progress |
-| `3` | `disconnecting` | Closing connection |
+| Value | Meaning |
+| --- | --- |
+| `not_configured` | `SUPABASE_URL` or `SUPABASE_PUBLISHABLE_KEY` is not set (dev boots gracefully) |
+| `reachable` | Supabase Auth health endpoint returned HTTP `2xx` |
+| `auth_rejected` | Supabase returned HTTP `401`/`403` (invalid or rejected publishable key) |
+| `degraded` | Supabase returned another non-`2xx` HTTP status (e.g., `5xx` or paused project) |
+| `unreachable` | Network failure, DNS failure, or request timeout |
 
 ---
 
-## 4. Planned Endpoints (Upcoming Phases)
+## 5. Planned Endpoints & Socket.IO Channels (Upcoming Phases)
 
-The routes below are architectural placeholders for Phases 2–5 and are **not implemented in Phase 1**:
-
-| Phase | Domain | Planned Routes |
+| Phase | Domain | Planned Routes / Middleware |
 | --- | --- | --- |
-| **Phase 2** | Auth & Tenancy | `POST /api/auth/register-owner`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/restaurants` |
-| **Phase 3** | Menus & Tables | `GET/POST/PATCH/DELETE /api/menu/categories`, `GET/POST/PATCH/DELETE /api/menu/items`, `GET/POST /api/tables`, `GET /api/public/qr/:qrToken` |
-| **Phase 4** | Orders & Service | `POST /api/orders`, `GET /api/orders/kitchen`, `PATCH /api/orders/:id/status`, `POST /api/service-requests`, `PATCH /api/service-requests/:id` |
+| **Phase 2.2** | Onboarding & Membership | `POST /api/onboarding/restaurant` (`requireAuth` only → `onboard_restaurant_owner` RPC), `GET /api/me` (`requireAuth` + `requireActiveProfile`), `POST /api/memberships/leave` (`requireAuth` + `requireActiveProfile` → `leave_restaurant` RPC), staff endpoints (`requireAuth` + `requireActiveProfile` + `requireRestaurantRole`) |
+| **Phase 3** | Menus & Tables | `GET/POST/PATCH/DELETE /api/menu/categories`, `GET/POST/PATCH/DELETE /api/menu/items`, `GET/POST/PATCH /api/tables`, `GET /api/public/qr/:qrToken` |
+| **Phase 4** | Orders & Service | `POST /api/public/qr/orders`, `GET /api/orders/kitchen`, `PATCH /api/orders/:id/status`, `POST /api/public/qr/service-requests`, `PATCH /api/service-requests/:id` |
 | **Phase 5** | Bills, Inventory & Analytics | `GET /api/bills/:sessionId`, `GET/POST/PATCH /api/inventory`, `GET /api/analytics/summary` |
 
----
-
-## 5. Planned Socket.IO Events (Upcoming Phases)
-
-All real-time events will be broadcast inside tenant-scoped rooms (`backend/src/sockets/index.js`):
-
-- `restaurant:{restaurantId}:kitchen` — `order:created`, `order:updated`
-- `restaurant:{restaurantId}:waiter` — `order:ready`, `service:requested`, `service:updated`
-- `restaurant:{restaurantId}:table:{tableId}` — `order:status_changed`, `bill:updated`
+### Socket.IO Rooms (`backend/src/sockets/index.js`)
+Staff connections authenticate via Supabase Bearer JWT (`socket.handshake.auth.token`) + active profile + active membership in `socket.handshake.auth.restaurantId`, automatically joining only authorized tenant rooms:
+- `restaurant:{restaurantId}`
+- `restaurant:{restaurantId}:kitchen` (`owner`, `manager`, `kitchen`)
+- `restaurant:{restaurantId}:waiter` (`owner`, `manager`, `waiter`)
+- `restaurant:{restaurantId}:table:{tableId}` *(Phase 3/4 guest session tracking)*

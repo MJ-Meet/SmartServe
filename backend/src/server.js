@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
-import { connectDatabase, disconnectDatabase } from './config/db.js';
+import { verifySupabaseAvailability } from './config/supabase.js';
 import { initSocketServer, closeSocketServer } from './sockets/index.js';
 
 const startServer = async () => {
@@ -9,7 +9,7 @@ const startServer = async () => {
   const httpServer = http.createServer(app);
 
   initSocketServer(httpServer);
-  await connectDatabase();
+  await verifySupabaseAvailability();
 
   httpServer.listen(env.port, () => {
     console.log(
@@ -20,7 +20,6 @@ const startServer = async () => {
   const shutdown = async (signal) => {
     console.log(`[Server] Received ${signal}. Shutting down gracefully...`);
     await closeSocketServer();
-    await disconnectDatabase();
     httpServer.close(() => {
       console.log('[Server] HTTP server closed');
       process.exit(0);

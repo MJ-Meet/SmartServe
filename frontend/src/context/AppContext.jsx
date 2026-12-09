@@ -1,24 +1,41 @@
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useHealthCheck } from '../hooks/useHealthCheck';
+import { registerRestaurantIdProvider } from '../services/apiClient';
+import { isSupabaseConfigured } from '../services/supabaseClient';
 
 const AppContext = createContext(null);
 
 /**
  * Global application context.
- * Holds live API health telemetry and a multi-restaurant tenant context slot
- * prepared for future workspace switching (Customer / Owner / Kitchen / Waiter).
+ * Holds live API health telemetry and the active multi-restaurant workspace slot.
+ * Synchronously updates activeRestaurantIdRef so Axios interceptors always read
+ * the latest selected restaurant ID without circular imports or stale closures.
  */
 export function AppProvider({ children }) {
   const healthState = useHealthCheck();
-  const [activeRestaurant, setActiveRestaurant] = useState(null);
+  const [activeRestaurant, setActiveRestaurantState] = useState(null);
+  const activeRestaurantIdRef = useRef(null);
+
+  activeRestaurantIdRef.current = activeRestaurant?.id || null;
+
+  const setActiveRestaurant = useCallback((nextRestaurant) => {
+    activeRestaurantIdRef.current = nextRestaurant?.id || null;
+    setActiveRestaurantState(nextRestaurant);
+  }, []);
+
+  useEffect(() => {
+    const unregister = registerRestaurantIdProvider(() => activeRestaurantIdRef.current);
+    return unregister;
+  }, []);
 
   const value = useMemo(
     () => ({
       ...healthState,
       activeRestaurant,
       setActiveRestaurant,
+      supabaseConfigured: isSupabaseConfigured,
     }),
-    [healthState, activeRestaurant]
+    [healthState, activeRestaurant, setActiveRestaurant]
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

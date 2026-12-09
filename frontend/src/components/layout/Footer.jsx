@@ -32,7 +32,7 @@ export function Footer() {
               kitchen teams, waiters, and multi-venue owners in real time.
             </p>
             <p className="mt-4 font-mono text-xs text-ink-muted">
-              Phase 1 Foundation · MERN + Socket.IO Architecture
+              Supabase PostgreSQL · Express + Socket.IO Architecture
             </p>
           </div>
 

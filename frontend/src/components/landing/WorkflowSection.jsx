@@ -12,7 +12,7 @@ const STEPS = [
     step: '02',
     title: 'Order Routes to Kitchen',
     detail:
-      'Validated orders persist to MongoDB and emit immediately to the tenant-scoped Kitchen Display room.',
+      'Validated orders persist to Supabase PostgreSQL and emit immediately to the tenant-scoped Kitchen Display room.',
   },
   {
     step: '03',

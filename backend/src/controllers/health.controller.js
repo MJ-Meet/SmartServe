@@ -7,7 +7,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
  * Returns API availability, database connectivity state, and runtime metadata.
  */
 export const getHealth = asyncHandler(async (_req, res) => {
-  const health = getHealthSnapshot();
+  const health = await getHealthSnapshot();
 
   return sendSuccess(res, {
     statusCode: 200,

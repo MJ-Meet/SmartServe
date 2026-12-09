@@ -1,6 +1,6 @@
 # SmartServe — System Architecture
 
-This document describes the architectural blueprint of SmartServe, designed from Phase 1 to support **multiple independent restaurants** and **four role-based interfaces** cleanly as the codebase grows.
+This document describes SmartServe's multi-restaurant architecture built on **React + Vite**, **Node.js + Express + Socket.IO**, and **Supabase PostgreSQL + Supabase Auth**.
 
 ---
 
@@ -11,89 +11,88 @@ This document describes the architectural blueprint of SmartServe, designed from
                         │           SmartServe Web Frontend            │
                         │        (React + Vite + Tailwind CSS)         │
                         │                                              │
-                        │  • Customer QR App     • Owner Console       │
-                        │  • Kitchen Display     • Waiter Console      │
-                        └───────────────┬──────────────┬───────────────┘
-                                        │              │
-                            REST (Axios)│              │WebSocket (Socket.IO)
-                                        ▼              ▼
-                        ┌──────────────────────────────────────────────┐
-                        │          SmartServe Backend Service          │
-                        │       (Node.js + Express + Socket.IO)        │
-                        │                                              │
-                        │  Routes → Middleware → Controllers → Services│
-                        │                        │                     │
-                        │                    Mongoose                  │
-                        └────────────────────────┬─────────────────────┘
-                                                 │
-                                                 ▼
-                        ┌──────────────────────────────────────────────┐
-                        │                MongoDB Atlas                 │
-                        │      (Tenant-scoped collections via          │
-                        │            indexed restaurantId)             │
-                        └──────────────────────────────────────────────┘
+                        │  • Direct Supabase Auth (@supabase/supabase-js)
+                        │  • Axios (Bearer JWT + X-Restaurant-Id)      │
+                        └─────────┬───────────────┬──────────────┬─────┘
+                                  │               │              │
+                     Supabase Auth│   REST (Axios)│   Socket.IO  │
+                   (Publishable)  │  (Bearer JWT) │  (Bearer JWT)│
+                                  ▼               ▼              ▼
+                        ┌─────────────────┐  ┌─────────────────────────────┐
+                        │  Supabase Auth  │  │  SmartServe Express Backend │
+                        │  (auth.users)   │◄─┤  requireAuth                │
+                        └────────┬────────┘  │  → requireActiveProfile     │
+                                 │           │  → requireRestaurantRole    │
+                                 │           │  → User-Scoped Supabase     │
+                                 │           │    Client (RLS enforced)    │
+                                 │           └──────────────┬──────────────┘
+                                 │                          │ PostgREST + JWT
+                                 ▼                          ▼
+                        ┌──────────────────────────────────────────────────┐
+                        │               Supabase PostgreSQL                │
+                        │  public.restaurants · public.profiles            │
+                        │  public.restaurant_members (+ RLS & Triggers)    │
+                        └──────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 2. Monorepo Design & Separation of Concerns
+## 2. Monorepo Separation of Concerns
+
+### Database (`supabase/`)
+- `migrations/001_init_core_schema.sql` — One-time forward PostgreSQL migration creating core tables, triggers, hardened `SECURITY DEFINER` helpers/RPCs, explicit privileges, RLS policies, and pre-commit assertions.
+- `verification/001_post_migration_audit.sql` — Standalone read-only audit queries verifying exact function signatures (`to_regprocedure()`), `postgres` ownership, empty `search_path`, `PUBLIC` ACL absence (`aclexplode()`), and RLS enablement.
 
 ### Backend (`backend/src/`)
-
 | Directory | Responsibility |
 | --- | --- |
-| `config/` | Environment parsing (`env.js`), Mongoose lifecycle (`db.js`), and CORS whitelist (`cors.js`). |
-| `routes/` | Express routers that map HTTP paths to controllers and attach route-specific middleware. |
-| `controllers/` | Thin HTTP adapters that read request inputs, invoke services, and format responses. |
-| `services/` | Core domain logic decoupled from Express `req`/`res`, enabling reuse across HTTP and Socket.IO. |
-| `models/` | Mongoose schemas, indexes, and shared plugins (`plugins/multiTenant.plugin.js`). |
-| `middleware/` | Cross-cutting HTTP concerns: logging, 404 handling, centralized error normalization, and future auth/tenant guards. |
-| `sockets/` | Socket.IO server initialization and tenant-scoped room helpers. |
+| `config/` | Environment parsing (`env.js`), stateless Supabase client factory & health probe (`supabase.js`), and CORS policy (`cors.js`). |
+| `middleware/` | Layered auth/tenant middleware (`requireAuth.js`, `requireActiveProfile.js`, `requireRestaurantRole.js`), request logger, 404 handler, and centralized PostgreSQL/Supabase error handler (`errorHandler.js`). |
+| `routes/` | Express routers mounting feature endpoints (`/api/health`). |
+| `controllers/` | Thin HTTP adapters calling services and formatting responses. |
+| `services/` | Domain logic and health snapshot aggregation. |
+| `sockets/` | Socket.IO gateway with JWT + active profile + active membership handshake verification and tenant room isolation. |
 | `utils/` | Shared primitives (`AppError`, `asyncHandler`, `apiResponse`). |
 
 ### Frontend (`frontend/src/`)
-
 | Directory | Responsibility |
 | --- | --- |
-| `layouts/` | Page shells (`MainLayout.jsx`) shared across routes; future phases add role-specific shells (Owner, KDS, Waiter, Customer). |
-| `pages/` | Route-level compositions mounted by React Router. |
-| `components/` | Reusable UI primitives (`common/`), navigation chrome (`layout/`), and domain sections (`landing/`). |
-| `context/` | Application-wide React Context providers (live API health and future active restaurant/session state). |
-| `hooks/` | Custom stateful hooks encapsulating API calls, lifecycle cleanup, and real-time subscriptions. |
-| `services/` | Axios client configuration (`apiClient.js`) and domain API modules (`healthService.js`). |
-| `utils/` | Pure formatting and class-composition utilities. |
-| `assets/` | Brand SVG marks and static visual assets. |
+| `services/` | `supabaseClient.js` (publishable key only), `apiClient.js` (Axios Bearer JWT + synchronous `X-Restaurant-Id` interceptor), and `healthService.js`. |
+| `context/` | `AppContext.jsx` managing live health telemetry and synchronous `activeRestaurantIdRef` registration with `apiClient.js` (zero circular imports, zero stale tenant headers). |
+| `layouts/`, `pages/`, `components/`, `hooks/`, `utils/`, `assets/` | Reusable UI shell, landing sections, and formatting utilities. |
 
 ---
 
-## 3. Multi-Restaurant (Multi-Tenant) Strategy
+## 3. Authentication, User-Scoped Clients & Middleware Separation
 
-SmartServe uses a **shared-database, shared-schema multi-tenant architecture** with strict application-level isolation:
-
-1. **Tenant Boundary (`restaurantId`)**
-   - Every operational record (tables, categories, menu items, staff, orders, service requests, inventory, bills) includes a required, indexed `restaurantId` referencing `restaurants._id`.
-   - `backend/src/models/plugins/multiTenant.plugin.js` enforces consistent `restaurantId` fields, timestamps, and JSON serialization across tenant-scoped schemas.
-2. **Request Tenant Resolution (Prepared for Phase 2+)**
-   - CORS explicitly permits the `X-Restaurant-Id` header.
-   - Public customer QR routes will resolve `restaurantId` from the signed/encoded restaurant slug or table token; authenticated staff routes will derive `restaurantId` exclusively from the verified JWT payload to prevent cross-tenant spoofing.
-3. **Real-Time Socket Isolation**
-   - `backend/src/sockets/index.js` defines deterministic room naming conventions:
-     - `restaurant:{restaurantId}` — Venue-wide owner/manager broadcasts
-     - `restaurant:{restaurantId}:kitchen` — Kitchen Display System ticket updates
-     - `restaurant:{restaurantId}:waiter` — Waiter floor assistance and ready-to-serve alerts
-     - `restaurant:{restaurantId}:table:{tableId}` — Customer order tracking updates
+1. **Direct Supabase Auth in React:** The frontend authenticates directly against Supabase Auth using `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (never a secret key).
+2. **Stateless Backend Clients (`backend/src/config/supabase.js`):**
+   - Every backend client configures `{ persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }` so auth state can never leak between requests.
+   - `supabasePublic` is used strictly for stateless `auth.getUser(token)` verification.
+   - `createUserScopedClient(token)` allocates a fresh client per authenticated request with `Authorization: Bearer <token>` and `SUPABASE_PUBLISHABLE_KEY`, ensuring PostgreSQL RLS runs as the verified caller (`auth.uid()`).
+   - **No `SUPABASE_SECRET_KEY` is used in Migration 001**; future privileged server workflows (such as staff admin provisioning or Express-gated guest QR ordering) will isolate secret-key usage to explicitly audited server paths.
+3. **Three-Layer Middleware Pipeline:**
+   - `requireAuth` — Validates Bearer JWT and attaches `req.authUser` + `req.supabase`. **Does not require `public.profiles`** so newly signed-up users can complete onboarding (`POST /api/onboarding/restaurant` → `onboard_restaurant_owner()`).
+   - `requireActiveProfile` — Verifies an active `public.profiles` row via `req.supabase` (under RLS) for ordinary protected routes.
+   - `requireRestaurantRole(allowedRoles)` — Validates `X-Restaurant-Id` UUID, verifies an active `public.restaurant_members` row via `req.supabase` (under RLS), and enforces role permissions (`owner`, `manager`, `kitchen`, `waiter`).
 
 ---
 
-## 4. HTTP Request & Error Lifecycle
+## 4. Multi-Tenant Isolation & Real-Time Operations
 
-1. Incoming request passes through `cors(corsOptions)` → JSON/URL-encoded body parsers → `requestLogger`.
-2. Matched routes run through `asyncHandler`, automatically forwarding rejected promises to Express error middleware.
-3. Unmatched paths fall through to `notFoundHandler`, creating a `404 ROUTE_NOT_FOUND` `AppError`.
-4. `errorHandler` normalizes operational `AppError` instances, malformed JSON payloads, and Mongoose `ValidationError` / `CastError` / duplicate key (`11000`) errors into a consistent JSON error envelope. Stack traces are included only in `development` mode.
+- **PostgreSQL Tenant & Privilege Defense-in-Depth:**
+  - Every tenant table enforces RLS (`ENABLE ROW LEVEL SECURITY`) plus explicit `REVOKE ALL` / least-privilege column `GRANT`s (`anon` has zero access).
+  - Multi-restaurant membership (`public.restaurant_members`) allows a user to hold distinct roles across multiple restaurants while isolating every query by `restaurant_id`.
+- **Socket.IO Coexistence (`backend/src/sockets/index.js`):**
+  - Socket.IO remains inside Express (keeping real-time operations off Supabase Realtime free-tier quotas).
+  - Every staff socket handshake validates the Supabase Bearer JWT, active profile, and active membership in the requested `restaurantId` before joining `restaurant:{id}`, `:kitchen`, or `:waiter` rooms.
+- **Guest QR Security (Phases 3–4):**
+  - Guest ordering remains gated through Express with server-side `qr_code_token` and `session_token` validation, server-side pricing from `public.menu_items`, and rate limiting — with zero broad anonymous database write policies.
 
 ---
 
-## 5. Graceful Startup & Shutdown
+## 5. HTTP Request, Health & Error Lifecycle
 
-`backend/src/server.js` creates an explicit Node `http.Server`, binds Socket.IO to it, connects Mongoose via `connectDatabase()`, and starts listening. On `SIGINT` or `SIGTERM`, the server closes active Socket.IO connections, disconnects Mongoose cleanly, and drains the HTTP server before exiting.
+1. Requests pass through `cors(corsOptions)` → JSON/URL-encoded parsers → `requestLogger` → matched route middleware.
+2. `GET /api/health` performs a publishable-key reachability check against `${SUPABASE_URL}/auth/v1/health`, clearly separating API reachability (`apiStatus`) from PostgreSQL schema readiness (`schemaReady: null`, `schemaStatus: 'not_checked'`).
+3. `errorHandler.js` normalizes Express `AppError` instances, deterministic PostgreSQL SQLSTATE codes (`23505`, `23503`, `23502`, `23514`, `22023`, `22P02`, `42501`, `40P01`, `PGRST116`), cataloged `P0001` `HINT` domain codes, and a safe generic `400 DATABASE_RULE_VIOLATION` fallback without leaking raw SQL or secrets.

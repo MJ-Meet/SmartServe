@@ -1,12 +1,12 @@
 import { env } from '../config/env.js';
-import { getDatabaseStatus } from '../config/db.js';
+import { checkSupabaseHealth } from '../config/supabase.js';
 import { getSocketStatus } from '../sockets/index.js';
 
 /**
- * Aggregates API, database, and real-time gateway status for health checks.
+ * Aggregates API, Supabase availability, and real-time gateway status for health checks.
  */
-export const getHealthSnapshot = () => {
-  const database = getDatabaseStatus();
+export const getHealthSnapshot = async () => {
+  const database = await checkSupabaseHealth();
   const sockets = getSocketStatus();
 
   return {

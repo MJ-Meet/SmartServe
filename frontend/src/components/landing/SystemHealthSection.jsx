@@ -5,21 +5,33 @@ import { Badge } from '../common/Badge';
 import { useAppContext } from '../../context/AppContext';
 import { formatTimestamp, formatUptime } from '../../utils/formatters';
 
+const API_STATUS_DISPLAY = {
+  reachable: { label: 'API Reachable', tone: 'success' },
+  not_configured: { label: 'Awaiting Supabase Config', tone: 'neutral' },
+  auth_rejected: { label: 'Invalid API Key', tone: 'danger' },
+  degraded: { label: 'API Degraded', tone: 'warning' },
+  unreachable: { label: 'API Unreachable', tone: 'danger' },
+};
+
 export function SystemHealthSection() {
   const { health, loading, error, lastCheckedAt, refresh } = useAppContext();
 
-  const dbStatus = health?.database?.status || 'unavailable';
-  const dbConfigured = health?.database?.configured;
+  const db = health?.database;
+  const apiStatus = db?.apiStatus || (db?.configured ? 'unreachable' : 'not_configured');
+  const statusMeta = API_STATUS_DISPLAY[apiStatus] || {
+    label: 'Status Unknown',
+    tone: 'neutral',
+  };
 
-  const dbTone =
-    dbStatus === 'connected' ? 'success' : dbConfigured ? 'warning' : 'neutral';
+  const schemaLabel =
+    db?.schemaReady === true
+      ? 'Schema: Ready'
+      : db?.schemaReady === false
+        ? 'Schema: Not Ready'
+        : 'Schema: Not checked';
 
-  const dbLabel =
-    dbStatus === 'connected'
-      ? 'Connected'
-      : dbConfigured
-        ? `Configured (${dbStatus})`
-        : 'Awaiting MONGODB_URI';
+  const latencySuffix =
+    typeof db?.latencyMs === 'number' ? ` · ${db.latencyMs}ms` : '';
 
   return (
     <section
@@ -93,13 +105,14 @@ export function SystemHealthSection() {
                 <div className="rounded-xl border border-line bg-canvas p-4">
                   <div className="flex items-center gap-2 text-xs font-medium text-ink-muted">
                     <Database className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-                    <span>MongoDB Atlas</span>
+                    <span>Supabase PostgreSQL</span>
                   </div>
                   <div className="mt-2.5">
-                    <Badge tone={dbTone}>{dbLabel}</Badge>
+                    <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
                   </div>
                   <p className="mt-2 font-mono text-xs text-ink-muted">
-                    readyState: {health?.database?.readyState ?? '—'}
+                    {schemaLabel}
+                    {latencySuffix}
                   </p>
                 </div>
 

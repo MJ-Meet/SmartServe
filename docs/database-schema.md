@@ -1,180 +1,109 @@
-# SmartServe — Database Schema Design
+# SmartServe — Database Schema Design (Supabase PostgreSQL)
 
-SmartServe uses **MongoDB Atlas** with **Mongoose**. Every operational collection is designed for **multi-restaurant tenancy** using an indexed `restaurantId` foreign key (enforced via `backend/src/models/plugins/multiTenant.plugin.js`).
+SmartServe uses **Supabase PostgreSQL** with **UUID primary keys**, **composite foreign keys**, **explicit least-privilege PostgreSQL grants**, and **Row Level Security (RLS)**.
 
-> **Phase 1 Status:** No domain collections are instantiated yet. This document defines the target schema blueprint for Phases 2–5 so all services align on naming, relationships, and indexing.
+- **Migration `001` (Implemented in `supabase/migrations/001_init_core_schema.sql`):** `public.restaurants`, `public.profiles`, `public.restaurant_members`, triggers, hardened `SECURITY DEFINER` helpers & RPCs, explicit grants, RLS policies, and pre-commit assertions.
+- **Migrations `002`–`004` (Planned for Phases 3–5):** `tables`, `menu_categories`, `menu_items`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests`, `inventory_items`, `bills`.
 
 ---
 
-## 1. Entity Relationship Overview
+## 1. Core Identity & Multi-Restaurant Relationship (Migration 001)
 
 ```text
-Restaurant (1) ──┬── (N) User (owner / manager / kitchen / waiter)
-                 ├── (N) Table (QR token & floor zone)
-                 ├── (N) MenuCategory (1) ── (N) MenuItem
-                 ├── (N) Order (linked to Table & MenuItems)
-                 ├── (N) ServiceRequest (Waiter calls linked to Table)
-                 ├── (N) InventoryItem
-                 └── (N) Bill (aggregated summary per Table session / Orders)
+auth.users (Supabase Auth — sole source of truth for email & password)
+    │ (1:1 via id ON DELETE CASCADE)
+    ▼
+public.profiles (global user profile — intentionally stores NO email column)
+    │ (1:N via user_id ON DELETE CASCADE)
+    ▼
+public.restaurant_members [UNIQUE (restaurant_id, user_id)]
+    │ (N:1 via restaurant_id ON DELETE CASCADE)
+    ▼
+public.restaurants (root tenant)
 ```
 
 ---
 
-## 2. Core Collections
+## 2. Migration 001 Tables
 
-### `restaurants`
-Root tenant entity representing a café or restaurant location.
-
-| Field | Type | Constraints / Notes |
+### `public.restaurants`
+| Column | Type | Constraints / Defaults |
 | --- | --- | --- |
-| `_id` | `ObjectId` | Primary key |
-| `name` | `String` | Required, trimmed |
-| `slug` | `String` | Required, unique, lowercase URL identifier (used in QR URLs) |
-| `currency` | `String` | ISO 4217 code (e.g., `USD`, `INR`, `EUR`) |
-| `timezone` | `String` | IANA timezone (e.g., `Asia/Kolkata`, `America/New_York`) |
-| `taxRatePercent` | `Number` | Default `0`, configurable per venue |
-| `address` | `Object` | `{ line1, city, state, postalCode, country }` |
-| `contact` | `Object` | `{ email, phone }` |
-| `isActive` | `Boolean` | Default `true` |
-| `createdAt` / `updatedAt` | `Date` | Automatic timestamps |
+| `id` | `uuid` | `PRIMARY KEY DEFAULT gen_random_uuid()` |
+| `name` | `text` | `NOT NULL`, `CHECK (btrim(name) <> '')` |
+| `slug` | `text` | `NOT NULL UNIQUE` (`uq_restaurants_slug`), lowercase alphanumeric-hyphen regex |
+| `description` | `text` | Optional, non-blank when present |
+| `contact_email` | `text` | Optional, lowercase valid email when present |
+| `contact_phone` | `text` | Optional, non-blank when present |
+| `address_line1..country` | `text` | Optional address fields |
+| `currency` | `text` | `NOT NULL DEFAULT 'INR'`, `CHECK (currency ~ '^[A-Z]{3}$')` |
+| `timezone` | `text` | `NOT NULL DEFAULT 'Asia/Kolkata'` |
+| `tax_rate_percent` | `numeric(5,2)` | `NOT NULL DEFAULT 0`, `CHECK (0 <= tax_rate_percent <= 100)` |
+| `is_active` | `boolean` | `NOT NULL DEFAULT true` |
+| `created_at` / `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()`, `updated_at` maintained via trigger |
 
-**Indexes:** `{ slug: 1 }` (unique).
+### `public.profiles`
+| Column | Type | Constraints / Defaults |
+| --- | --- | --- |
+| `id` | `uuid` | `PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE` |
+| `full_name` | `text` | `NOT NULL`, `CHECK (btrim(full_name) <> '')` |
+| `phone` | `text` | Optional, non-blank when present |
+| `is_active` | `boolean` | `NOT NULL DEFAULT true` |
+| `last_login_at` | `timestamptz` | `DEFAULT NULL` |
+| `created_at` / `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` |
+
+> **Single Source of Truth for Email:** `public.profiles` intentionally has **no `email` column**. Authentication email is managed exclusively in `auth.users`.
+
+### `public.restaurant_members`
+| Column | Type | Constraints / Defaults |
+| --- | --- | --- |
+| `id` | `uuid` | `PRIMARY KEY DEFAULT gen_random_uuid()` |
+| `restaurant_id` | `uuid` | `NOT NULL REFERENCES public.restaurants(id) ON DELETE CASCADE` |
+| `user_id` | `uuid` | `NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE` |
+| `role` | `text` | `NOT NULL CHECK (role IN ('owner', 'manager', 'kitchen', 'waiter'))` |
+| `is_active` | `boolean` | `NOT NULL DEFAULT true` |
+| `created_at` / `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` |
+
+- **Unique constraint:** `uq_restaurant_members_restaurant_user UNIQUE (restaurant_id, user_id)` (supports multi-restaurant memberships and serves as composite FK target for future tenant tables).
+- **Partial indexes:** `idx_restaurant_members_active_user (user_id) WHERE is_active = true`, `idx_restaurant_members_active_restaurant_role (restaurant_id, role) WHERE is_active = true`.
 
 ---
 
-### `users` *(Tenant-Scoped)*
-Staff and owners operating a restaurant (authentication implemented in Phase 2).
+## 3. Functions, Triggers & Security Invariants (Migration 001)
 
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `name` | `String` | Required |
-| `email` | `String` | Required, lowercase |
-| `passwordHash` | `String` | Required, `bcryptjs` hash (`select: false`) |
-| `role` | `String` | Enum: `owner`, `manager`, `kitchen`, `waiter` |
-| `isActive` | `Boolean` | Default `true` |
-| `lastLoginAt` | `Date` | Optional |
+All 15 Migration 001 functions are explicitly owned by `postgres`, use `SET search_path = ''` with fully schema-qualified identifiers, and have `EXECUTE` revoked from `PUBLIC` and `anon`.
 
-**Indexes:** `{ restaurantId: 1, email: 1 }` (unique), `{ restaurantId: 1, role: 1 }`.
+### Approved `authenticated` Helpers & RPCs (9 Functions)
+- **RLS Helpers (6):** `is_restaurant_member(uuid)`, `has_restaurant_role(uuid, text[])`, `is_restaurant_admin(uuid)`, `is_restaurant_owner(uuid)`, `shares_restaurant_with(uuid)` (active caller & active target membership + profile), `is_admin_of_member(uuid)`.
+- **RPCs (3):**
+  - `get_restaurant_coworkers(uuid)` — Non-PII coworker directory returning only `(user_id, full_name, role)` for active members (omits `phone`, `email`, and `last_login_at`).
+  - `onboard_restaurant_owner(...)` — Atomic onboarding reading authoritative `email` & `email_confirmed_at` from `auth.users` via `auth.uid()`, rejecting unconfirmed/banned/deleted/deactivated accounts, upserting `profiles`, creating `restaurants`, and inserting hardcoded `role = 'owner'` on the new restaurant.
+  - `leave_restaurant(uuid)` — Voluntary self-offboarding using `auth.uid()`, locking `restaurants(id) FOR UPDATE` first (top-down lock order), setting only caller's own `is_active = false`, while `trg_30_restaurant_members_last_owner` still enforces last-owner protection unconditionally.
 
----
-
-### `tables` *(Tenant-Scoped)*
-Physical dining tables linked to QR codes.
-
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `tableNumber` | `String` | Required (e.g., `"T-01"`, `"Patio-4"`) |
-| `capacity` | `Number` | Required, min `1` |
-| `zone` | `String` | Optional floor area (e.g., `"Main Hall"`, `"Patio"`) |
-| `qrCodeToken` | `String` | Required, unique opaque token embedded in table QR URL |
-| `status` | `String` | Enum: `available`, `occupied`, `reserved`, `inactive` |
-
-**Indexes:** `{ restaurantId: 1, tableNumber: 1 }` (unique), `{ qrCodeToken: 1 }` (unique).
+### Trigger Functions (6 Functions — Zero `PUBLIC`/`anon`/`authenticated` `EXECUTE`)
+| Table | Order | Trigger | Purpose |
+| --- | --- | --- | --- |
+| `restaurant_members` | 1 | `trg_10_restaurant_members_enforce_hierarchy` (`SECURITY INVOKER`) | Enforces owner/manager role hierarchy (owners appoint all roles; managers appoint/edit `kitchen` & `waiter` only) and blocks direct self-`UPDATE` for `authenticated`. |
+| `restaurant_members` | 2 | `trg_20_restaurant_members_validate_target_profile` (`SECURITY DEFINER`) | Locks `profiles(id) FOR SHARE` and blocks active membership creation/reactivation for missing or deactivated profiles (`HINT = 'TARGET_PROFILE_INACTIVE'`). |
+| `restaurant_members` | 3 | `trg_30_restaurant_members_last_owner` (`SECURITY DEFINER`) | Locks `restaurants(id) FOR UPDATE` and enforces ≥1 active owner on **both active and inactive** restaurants (`HINT = 'LAST_ACTIVE_OWNER_REQUIRED'`); allows admin `DELETE FROM restaurants` cascade when parent row is `NOT FOUND`. |
+| `restaurant_members` | 4 | `trg_40_restaurant_members_set_updated_at` | Updates `updated_at`. |
+| `profiles` | 1 | `trg_10_profiles_block_with_active_memberships` (`SECURITY DEFINER`) | Blocks profile deactivation or deletion (including `auth.users` cascade) while any active membership exists (`HINT = 'ACTIVE_MEMBERSHIPS_EXIST'`). |
+| `restaurants` | 1 | `trg_10_restaurants_guard_reactivation` (`SECURITY DEFINER`) | Defense-in-depth: blocks reopening (`is_active: false -> true`) without ≥1 active owner (`HINT = 'ACTIVE_OWNER_REQUIRED'`). |
 
 ---
 
-### `menu_categories` *(Tenant-Scoped)*
-Logical sections of a restaurant's digital menu.
+## 4. Explicit Privileges & RLS Summary
 
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `name` | `String` | Required (e.g., `"Small Plates"`, `"Specialty Coffee"`) |
-| `description` | `String` | Optional |
-| `displayOrder` | `Number` | Default `0` |
-| `isActive` | `Boolean` | Default `true` |
-
-**Indexes:** `{ restaurantId: 1, displayOrder: 1 }`.
+- **`anon`:** Zero table or function privileges.
+- **`authenticated`:**
+  - `restaurants`: `SELECT` (member RLS), column-restricted `UPDATE` (owner RLS; `id`/`created_at` excluded), no `INSERT`/`DELETE`.
+  - `profiles`: `SELECT` (self or admin of shared restaurant only — ordinary staff cannot read coworker `phone`), column-restricted `UPDATE (full_name, phone)` (active self RLS), no `INSERT`/`DELETE`.
+  - `restaurant_members`: `SELECT` (self or tenant member RLS), hierarchy-gated `INSERT`, column-restricted `UPDATE (role, is_active)` for `user_id <> auth.uid()` only, no `DELETE`.
 
 ---
 
-### `menu_items` *(Tenant-Scoped)*
-Orderable dishes and beverages.
+## 5. Planned Future Migrations (`002`–`004`)
 
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `categoryId` | `ObjectId` | Required, ref `MenuCategory`, indexed |
-| `name` | `String` | Required |
-| `description` | `String` | Optional |
-| `price` | `Number` | Required, min `0` |
-| `imageUrl` | `String` | Optional |
-| `dietaryTags` | `[String]` | e.g., `["veg", "vegan", "gluten-free", "spicy"]` |
-| `prepTimeMinutes` | `Number` | Estimated kitchen prep duration |
-| `isAvailable` | `Boolean` | Default `true` (86'd items set to `false`) |
-
-**Indexes:** `{ restaurantId: 1, categoryId: 1, isAvailable: 1 }`.
-
----
-
-### `orders` *(Tenant-Scoped)*
-Customer table orders routed to the Kitchen Display System.
-
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `tableId` | `ObjectId` | Required, ref `Table`, indexed |
-| `orderNumber` | `String` | Human-friendly per-venue ticket code (e.g., `"ORD-1042"`) |
-| `sessionId` | `String` | Groups multiple orders placed during one dining session |
-| `items` | `[Subdocument]` | `{ menuItemId, nameSnapshot, unitPriceSnapshot, quantity, notes }` |
-| `status` | `String` | Enum: `pending`, `confirmed`, `preparing`, `ready`, `served`, `cancelled` |
-| `subtotal` | `Number` | Computed server-side from price snapshots |
-| `taxAmount` | `Number` | Computed server-side |
-| `totalAmount` | `Number` | `subtotal + taxAmount` |
-| `statusHistory` | `[Subdocument]` | `{ status, changedBy, changedAt }` for prep-time analytics |
-
-**Indexes:** `{ restaurantId: 1, status: 1, createdAt: -1 }`, `{ restaurantId: 1, tableId: 1, sessionId: 1 }`.
-
----
-
-### `service_requests` *(Tenant-Scoped)*
-Customer assistance requests routed to the Waiter Console.
-
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `tableId` | `ObjectId` | Required, ref `Table` |
-| `type` | `String` | Enum: `call_waiter`, `water_refill`, `request_bill`, `cutlery`, `other` |
-| `note` | `String` | Optional short guest message |
-| `status` | `String` | Enum: `open`, `acknowledged`, `resolved` |
-| `assignedWaiterId` | `ObjectId` | Optional, ref `User` |
-| `resolvedAt` | `Date` | Optional |
-
-**Indexes:** `{ restaurantId: 1, status: 1, createdAt: 1 }`.
-
----
-
-### `inventory_items` *(Tenant-Scoped)*
-Stock tracking for ingredients and packaged goods managed by the Owner Console.
-
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `name` | `String` | Required |
-| `sku` | `String` | Optional per-restaurant code |
-| `unit` | `String` | e.g., `kg`, `liters`, `units` |
-| `currentQuantity` | `Number` | Required, min `0` |
-| `reorderThreshold` | `Number` | Triggers low-stock alert when `currentQuantity <= reorderThreshold` |
-
-**Indexes:** `{ restaurantId: 1, name: 1 }` (unique).
-
----
-
-### `bills` *(Tenant-Scoped)*
-Consolidated dining-session bill view for guests and staff (real payment gateway integration deferred to a later phase; no fake payment processing).
-
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `restaurantId` | `ObjectId` | Required, ref `Restaurant`, indexed |
-| `tableId` | `ObjectId` | Required, ref `Table` |
-| `sessionId` | `String` | Required, unique per dining session |
-| `orderIds` | `[ObjectId]` | Refs `Order` |
-| `subtotal` | `Number` | Sum of linked orders |
-| `taxAmount` | `Number` | Calculated tax |
-| `grandTotal` | `Number` | Final itemized total |
-| `settlementStatus` | `String` | Enum: `open`, `bill_requested`, `settled` |
-| `settledAt` | `Date` | Optional |
-
-**Indexes:** `{ restaurantId: 1, sessionId: 1 }` (unique), `{ restaurantId: 1, settlementStatus: 1 }`.
+- **Migration `002` (Phase 3):** `public.tables`, `public.menu_categories`, `public.menu_items` with composite FKs `(restaurant_id, category_id)` and RLS.
+- **Migration `003` (Phase 4):** `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `public.orders`, `public.order_items`, `public.order_status_history`, `public.service_requests` with 3-column table/session composite FKs and RLS.
+- **Migration `004` (Phase 5):** `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) and RLS.

@@ -7,7 +7,7 @@ const PILLARS = [
     icon: Building2,
     title: 'Multi-Restaurant Isolation',
     description:
-      'Every tenant-scoped collection uses an indexed restaurantId boundary and shared Mongoose plugin so multiple cafés or branches coexist safely.',
+      'Every tenant-scoped table uses PostgreSQL composite foreign keys and Row Level Security so multiple cafés or branches coexist safely.',
   },
   {
     icon: Radio,
