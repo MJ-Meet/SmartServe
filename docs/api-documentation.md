@@ -37,7 +37,7 @@ This document defines the REST API conventions, Phase 1 / Migration 001 implemen
 }
 ```
 
-> Raw SQL, database internals, tokens, and secrets are never exposed in error payloads. Stack traces appear only in `development`.
+> Raw SQL, database internals, tokens, and secrets are never exposed in error payloads. Stack traces appear only in `development`. On restaurant-scoped operational routes, `requireRestaurantRole` also returns `403 RESTAURANT_INACTIVE` if `restaurants.is_active = false` (owner recovery/reactivation routes opt in with `{ allowInactiveRestaurant: true }`).
 
 ---
 
@@ -50,7 +50,7 @@ This document defines the REST API conventions, Phase 1 / Migration 001 implemen
 | `23502`, `23514`, `22023` | `400` | `VALIDATION_ERROR` |
 | `22P02` | `400` | `INVALID_IDENTIFIER` |
 | `42501` | `403` | `FORBIDDEN` |
-| `40P01` | `409` | `CONCURRENT_MODIFICATION` |
+| `40P01`, `40001` | `409` | `CONCURRENT_MODIFICATION` |
 | `PGRST116` | `404` | `RESOURCE_NOT_FOUND` |
 | `P0001` (`HINT: LAST_ACTIVE_OWNER_REQUIRED`) | `409` | `LAST_ACTIVE_OWNER_REQUIRED` |
 | `P0001` (`HINT: ACTIVE_MEMBERSHIPS_EXIST`) | `409` | `ACTIVE_MEMBERSHIPS_EXIST` |

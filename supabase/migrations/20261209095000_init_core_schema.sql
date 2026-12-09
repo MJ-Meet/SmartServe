@@ -8,7 +8,7 @@
 --   wraps the entire file in a single transaction cleanly (and Supabase SQL
 --   Editor executes the multi-statement query inside an implicit transaction).
 --   If run manually via psql, execute with:
---     psql --single-transaction -v ON_ERROR_STOP=1 -f 001_init_core_schema.sql
+--     psql --single-transaction -v ON_ERROR_STOP=1 -f 20261209095000_init_core_schema.sql
 --
 -- Scope:
 --   - public.restaurants
@@ -398,9 +398,10 @@ CREATE TRIGGER trg_10_restaurant_members_enforce_hierarchy
   EXECUTE FUNCTION public.enforce_restaurant_member_hierarchy();
 
 -- 5b. [trg_20] Target Profile Validation Trigger on public.restaurant_members (SECURITY DEFINER)
---     Locks public.profiles(id = NEW.user_id) FOR SHARE (conflicting with FOR NO KEY UPDATE
---     on profile deactivation and FOR UPDATE on profile deletion) and blocks active
---     memberships for missing or deactivated profiles across owner & manager appointments.
+--     Touches public.profiles(id = NEW.user_id) (SET updated_at = now()) when activating a
+--     membership so concurrent profile deactivation or deletion serializes cleanly under
+--     READ COMMITTED (blocking on row lock) AND REPEATABLE READ / SERIALIZABLE (raising 40001
+--     on stale-snapshot write-skew). Blocks active memberships for missing or inactive profiles.
 CREATE OR REPLACE FUNCTION public.validate_target_profile_active()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -418,11 +419,10 @@ BEGIN
   END IF;
 
   IF v_needs_check THEN
-    SELECT p.is_active
-    INTO v_profile_active
-    FROM public.profiles AS p
+    UPDATE public.profiles AS p
+    SET updated_at = now()
     WHERE p.id = NEW.user_id
-    FOR SHARE;
+    RETURNING p.is_active INTO v_profile_active;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'Target user profile does not exist'
@@ -449,7 +449,11 @@ CREATE TRIGGER trg_20_restaurant_members_validate_target_profile
   EXECUTE FUNCTION public.validate_target_profile_active();
 
 -- 5c. [trg_30] Concurrency-Safe Last-Active-Owner Trigger on public.restaurant_members (SECURITY DEFINER)
---     Fires UNCONDITIONALLY for all callers (including leave_restaurant() and service_role).
+--     Runs AFTER UPDATE OR DELETE so multi-row statements evaluate true post-statement
+--     owner counts (preventing same-CommandId BEFORE-trigger bypasses).
+--     Touches public.restaurants(id) (SET updated_at = now()) so concurrent owner removals
+--     serialize cleanly under READ COMMITTED AND trigger 40001 serialization failures under
+--     REPEATABLE READ / SERIALIZABLE.
 --     Enforces >= 1 active owner on BOTH active AND inactive restaurants; allows parent
 --     DELETE FROM public.restaurants ON DELETE CASCADE when parent row is NOT FOUND.
 CREATE OR REPLACE FUNCTION public.guard_last_active_owner_on_member()
@@ -479,10 +483,9 @@ BEGIN
   END IF;
 
   IF v_loses_owner THEN
-    PERFORM 1
-    FROM public.restaurants AS r
-    WHERE r.id = OLD.restaurant_id
-    FOR UPDATE;
+    UPDATE public.restaurants AS r
+    SET updated_at = now()
+    WHERE r.id = OLD.restaurant_id;
 
     IF FOUND THEN
       SELECT COUNT(*)
@@ -493,8 +496,7 @@ BEGIN
       WHERE rm.restaurant_id = OLD.restaurant_id
         AND rm.role = 'owner'
         AND rm.is_active = true
-        AND p.is_active = true
-        AND rm.id <> OLD.id;
+        AND p.is_active = true;
 
       IF v_remaining_owners < 1 THEN
         RAISE EXCEPTION 'Cannot remove, demote, or deactivate the last active owner of a restaurant'
@@ -504,10 +506,7 @@ BEGIN
     END IF;
   END IF;
 
-  IF TG_OP = 'DELETE' THEN
-    RETURN OLD;
-  END IF;
-  RETURN NEW;
+  RETURN NULL;
 END;
 $$;
 
@@ -515,7 +514,7 @@ ALTER FUNCTION public.guard_last_active_owner_on_member() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.guard_last_active_owner_on_member() FROM PUBLIC, anon, authenticated;
 
 CREATE TRIGGER trg_30_restaurant_members_last_owner
-  BEFORE UPDATE OR DELETE ON public.restaurant_members
+  AFTER UPDATE OR DELETE ON public.restaurant_members
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_last_active_owner_on_member();
 
@@ -789,9 +788,10 @@ GRANT EXECUTE ON FUNCTION public.onboard_restaurant_owner(
 -- ----------------------------------------------------------------------------
 -- 7. Dedicated Membership Self-Offboarding RPC (public.leave_restaurant)
 --    - Identifies caller strictly via auth.uid() (never accepts caller user_id)
---    - Locks public.restaurants(id) FOR UPDATE first (top-down lock order)
---    - Only sets is_active = false on caller's own active membership
---    - trg_30_restaurant_members_last_owner fires unconditionally
+--    - Verifies active profile and active membership BEFORE locking restaurants
+--      (prevents cross-tenant lock contention and restaurant existence oracles)
+--    - Maintains top-down lock order (restaurants -> restaurant_members) for
+--      verified members; trg_30_restaurant_members_last_owner fires unconditionally
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.leave_restaurant(p_restaurant_id uuid)
 RETURNS jsonb
@@ -802,6 +802,7 @@ AS $$
 DECLARE
   v_caller_id      uuid := auth.uid();
   v_profile_active boolean;
+  v_has_membership boolean;
   v_membership     public.restaurant_members;
 BEGIN
   IF v_caller_id IS NULL THEN
@@ -814,18 +815,6 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  -- Maintain top-down lock order (restaurants -> restaurant_members)
-  PERFORM 1
-  FROM public.restaurants AS r
-  WHERE r.id = p_restaurant_id
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Restaurant not found'
-      USING ERRCODE = 'P0001',
-            HINT = 'RESTAURANT_NOT_FOUND';
-  END IF;
-
   SELECT p.is_active
   INTO v_profile_active
   FROM public.profiles AS p
@@ -834,6 +823,35 @@ BEGIN
   IF NOT FOUND OR v_profile_active = false THEN
     RAISE EXCEPTION 'Active user profile not found'
       USING ERRCODE = '42501';
+  END IF;
+
+  -- Check membership before acquiring any lock on public.restaurants so non-members
+  -- cannot probe restaurant existence or lock another tenant's restaurant row.
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.restaurant_members AS rm
+    WHERE rm.restaurant_id = p_restaurant_id
+      AND rm.user_id = v_caller_id
+      AND rm.is_active = true
+  )
+  INTO v_has_membership;
+
+  IF NOT v_has_membership THEN
+    RAISE EXCEPTION 'No active membership found for this restaurant'
+      USING ERRCODE = 'P0001',
+            HINT = 'ACTIVE_MEMBERSHIP_NOT_FOUND';
+  END IF;
+
+  -- Maintain top-down lock order (restaurants -> restaurant_members)
+  PERFORM 1
+  FROM public.restaurants AS r
+  WHERE r.id = p_restaurant_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'No active membership found for this restaurant'
+      USING ERRCODE = 'P0001',
+            HINT = 'ACTIVE_MEMBERSHIP_NOT_FOUND';
   END IF;
 
   SELECT *
@@ -884,8 +902,10 @@ GRANT UPDATE (
 GRANT SELECT ON TABLE public.profiles TO authenticated;
 GRANT UPDATE (full_name, phone) ON TABLE public.profiles TO authenticated;
 
--- public.restaurant_members: SELECT, hierarchy-gated INSERT, UPDATE(role, is_active); no DELETE
-GRANT SELECT, INSERT ON TABLE public.restaurant_members TO authenticated;
+-- public.restaurant_members: SELECT, column-restricted INSERT (prevents overriding
+-- system-managed id/created_at/updated_at), UPDATE(role, is_active); no DELETE
+GRANT SELECT ON TABLE public.restaurant_members TO authenticated;
+GRANT INSERT (restaurant_id, user_id, role, is_active) ON TABLE public.restaurant_members TO authenticated;
 GRANT UPDATE (role, is_active) ON TABLE public.restaurant_members TO authenticated;
 
 -- ----------------------------------------------------------------------------
@@ -1079,6 +1099,18 @@ BEGIN
 
   IF v_foreign_secdef IS NOT NULL THEN
     RAISE EXCEPTION 'Migration 001 verification failed: SECURITY DEFINER function(s) in public not owned by postgres: %', v_foreign_secdef
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Verify authenticated cannot INSERT system-managed columns on restaurant_members
+  IF pg_catalog.has_column_privilege('authenticated', 'public.restaurant_members', 'id', 'INSERT')
+     OR pg_catalog.has_column_privilege('authenticated', 'public.restaurant_members', 'created_at', 'INSERT')
+     OR pg_catalog.has_column_privilege('authenticated', 'public.restaurant_members', 'updated_at', 'INSERT')
+     OR NOT pg_catalog.has_column_privilege('authenticated', 'public.restaurant_members', 'restaurant_id', 'INSERT')
+     OR NOT pg_catalog.has_column_privilege('authenticated', 'public.restaurant_members', 'user_id', 'INSERT')
+     OR NOT pg_catalog.has_column_privilege('authenticated', 'public.restaurant_members', 'role', 'INSERT')
+     OR NOT pg_catalog.has_column_privilege('authenticated', 'public.restaurant_members', 'is_active', 'INSERT') THEN
+    RAISE EXCEPTION 'Migration 001 verification failed: restaurant_members column INSERT privileges do not match least-privilege contract'
       USING ERRCODE = 'P0001';
   END IF;
 END;

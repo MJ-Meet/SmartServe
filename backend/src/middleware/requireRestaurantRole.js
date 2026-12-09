@@ -7,12 +7,17 @@ export const RESTAURANT_ROLES = Object.freeze(['owner', 'manager', 'kitchen', 'w
 
 /**
  * Validates the requested restaurant (X-Restaurant-Id), verifies an active
- * membership in public.restaurant_members under RLS via req.supabase, and
- * optionally enforces an allowed role subset.
+ * membership in public.restaurant_members under RLS via req.supabase, enforces
+ * active-restaurant operational status unless allowInactiveRestaurant is true
+ * (e.g., owner recovery / reactivation endpoints), and optionally enforces an
+ * allowed role subset.
  *
  * Must run AFTER requireAuth and requireActiveProfile.
  */
-export const requireRestaurantRole = (allowedRoles = null) => {
+export const requireRestaurantRole = (
+  allowedRoles = null,
+  { allowInactiveRestaurant = false } = {}
+) => {
   const normalizedAllowedRoles = Array.isArray(allowedRoles) ? allowedRoles : null;
 
   if (normalizedAllowedRoles) {
@@ -78,6 +83,30 @@ export const requireRestaurantRole = (allowedRoles = null) => {
           'INSUFFICIENT_ROLE'
         )
       );
+    }
+
+    if (!allowInactiveRestaurant) {
+      const { data: restaurant, error: restaurantError } = await req.supabase
+        .from('restaurants')
+        .select('id, is_active')
+        .eq('id', restaurantId)
+        .maybeSingle();
+
+      if (restaurantError) {
+        return next(restaurantError);
+      }
+
+      if (!restaurant || restaurant.is_active !== true) {
+        return next(
+          new AppError(
+            'The requested restaurant is currently inactive',
+            403,
+            'RESTAURANT_INACTIVE'
+          )
+        );
+      }
+
+      req.restaurant = restaurant;
     }
 
     req.restaurantId = restaurantId;

@@ -78,17 +78,17 @@ All 15 Migration 001 functions are explicitly owned by `postgres`, use `SET sear
 - **RPCs (3):**
   - `get_restaurant_coworkers(uuid)` — Non-PII coworker directory returning only `(user_id, full_name, role)` for active members (omits `phone`, `email`, and `last_login_at`).
   - `onboard_restaurant_owner(...)` — Atomic onboarding reading authoritative `email` & `email_confirmed_at` from `auth.users` via `auth.uid()`, rejecting unconfirmed/banned/deleted/deactivated accounts, upserting `profiles`, creating `restaurants`, and inserting hardcoded `role = 'owner'` on the new restaurant.
-  - `leave_restaurant(uuid)` — Voluntary self-offboarding using `auth.uid()`, locking `restaurants(id) FOR UPDATE` first (top-down lock order), setting only caller's own `is_active = false`, while `trg_30_restaurant_members_last_owner` still enforces last-owner protection unconditionally.
+  - `leave_restaurant(uuid)` — Voluntary self-offboarding using `auth.uid()`, verifying active profile and active membership *before* locking `restaurants(id) FOR UPDATE` (eliminating existence oracles & cross-tenant lock contention while keeping top-down lock order for verified members), setting only caller's own `is_active = false`, while `trg_30_restaurant_members_last_owner` still enforces last-owner protection unconditionally.
 
 ### Trigger Functions (6 Functions — Zero `PUBLIC`/`anon`/`authenticated` `EXECUTE`)
 | Table | Order | Trigger | Purpose |
 | --- | --- | --- | --- |
-| `restaurant_members` | 1 | `trg_10_restaurant_members_enforce_hierarchy` (`SECURITY INVOKER`) | Enforces owner/manager role hierarchy (owners appoint all roles; managers appoint/edit `kitchen` & `waiter` only) and blocks direct self-`UPDATE` for `authenticated`. |
-| `restaurant_members` | 2 | `trg_20_restaurant_members_validate_target_profile` (`SECURITY DEFINER`) | Locks `profiles(id) FOR SHARE` and blocks active membership creation/reactivation for missing or deactivated profiles (`HINT = 'TARGET_PROFILE_INACTIVE'`). |
-| `restaurant_members` | 3 | `trg_30_restaurant_members_last_owner` (`SECURITY DEFINER`) | Locks `restaurants(id) FOR UPDATE` and enforces ≥1 active owner on **both active and inactive** restaurants (`HINT = 'LAST_ACTIVE_OWNER_REQUIRED'`); allows admin `DELETE FROM restaurants` cascade when parent row is `NOT FOUND`. |
-| `restaurant_members` | 4 | `trg_40_restaurant_members_set_updated_at` | Updates `updated_at`. |
-| `profiles` | 1 | `trg_10_profiles_block_with_active_memberships` (`SECURITY DEFINER`) | Blocks profile deactivation or deletion (including `auth.users` cascade) while any active membership exists (`HINT = 'ACTIVE_MEMBERSHIPS_EXIST'`). |
-| `restaurants` | 1 | `trg_10_restaurants_guard_reactivation` (`SECURITY DEFINER`) | Defense-in-depth: blocks reopening (`is_active: false -> true`) without ≥1 active owner (`HINT = 'ACTIVE_OWNER_REQUIRED'`). |
+| `restaurant_members` | 1 | `trg_10_restaurant_members_enforce_hierarchy` (`BEFORE INSERT OR UPDATE`, `SECURITY INVOKER`) | Enforces owner/manager role hierarchy (owners appoint all roles; managers appoint/edit `kitchen` & `waiter` only) and blocks direct self-`UPDATE` for `authenticated`. |
+| `restaurant_members` | 2 | `trg_20_restaurant_members_validate_target_profile` (`BEFORE INSERT OR UPDATE OF is_active`, `SECURITY DEFINER`) | Touches `profiles(id)` (`SET updated_at = now()`) for `READ COMMITTED` + `REPEATABLE READ` concurrency safety and blocks active membership creation/reactivation for missing or deactivated profiles (`HINT = 'TARGET_PROFILE_INACTIVE'`). |
+| `restaurant_members` | 3 | `trg_30_restaurant_members_last_owner` (`AFTER UPDATE OR DELETE`, `SECURITY DEFINER`) | Evaluates post-modification active owner count directly, touches `restaurants(id)` (`SET updated_at = now()`) to serialize concurrent removals and prevent `REPEATABLE READ`/`SERIALIZABLE` write-skew, and enforces ≥1 active owner on **both active and inactive** restaurants (`HINT = 'LAST_ACTIVE_OWNER_REQUIRED'`); allows admin `DELETE FROM restaurants` cascade when parent row is `NOT FOUND`. |
+| `restaurant_members` | 4 | `trg_40_restaurant_members_set_updated_at` (`BEFORE UPDATE`) | Updates `updated_at`. |
+| `profiles` | 1 | `trg_10_profiles_block_with_active_memberships` (`BEFORE UPDATE OF is_active OR DELETE`, `SECURITY DEFINER`) | Blocks profile deactivation or deletion (including `auth.users` cascade) while any active membership exists (`HINT = 'ACTIVE_MEMBERSHIPS_EXIST'`). |
+| `restaurants` | 1 | `trg_10_restaurants_guard_reactivation` (`BEFORE UPDATE OF is_active`, `SECURITY DEFINER`) | Defense-in-depth: blocks reopening (`is_active: false -> true`) without ≥1 active owner (`HINT = 'ACTIVE_OWNER_REQUIRED'`). |
 
 ---
 
@@ -96,9 +96,9 @@ All 15 Migration 001 functions are explicitly owned by `postgres`, use `SET sear
 
 - **`anon`:** Zero table or function privileges.
 - **`authenticated`:**
-  - `restaurants`: `SELECT` (member RLS), column-restricted `UPDATE` (owner RLS; `id`/`created_at` excluded), no `INSERT`/`DELETE`.
+  - `restaurants`: `SELECT` (member RLS), column-restricted `UPDATE` (owner RLS; `id`/`created_at`/`updated_at` excluded), no `INSERT`/`DELETE`.
   - `profiles`: `SELECT` (self or admin of shared restaurant only — ordinary staff cannot read coworker `phone`), column-restricted `UPDATE (full_name, phone)` (active self RLS), no `INSERT`/`DELETE`.
-  - `restaurant_members`: `SELECT` (self or tenant member RLS), hierarchy-gated `INSERT`, column-restricted `UPDATE (role, is_active)` for `user_id <> auth.uid()` only, no `DELETE`.
+  - `restaurant_members`: `SELECT` (self or tenant member RLS), column-restricted hierarchy-gated `INSERT (restaurant_id, user_id, role, is_active)` (`id`/`created_at`/`updated_at` excluded), column-restricted `UPDATE (role, is_active)` for `user_id <> auth.uid()` only, no `DELETE`.
 
 ---
 

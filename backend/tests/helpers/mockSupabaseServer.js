@@ -11,6 +11,7 @@ export const TEST_IDS = Object.freeze({
   REST_B: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
   REST_INACTIVE_MEM: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
   REST_DB_ERR: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  REST_INACTIVE_VENUE: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
 });
 
 const TOKENS = {
@@ -53,11 +54,19 @@ const PROFILES = {
   },
 };
 
+const RESTAURANTS = {
+  [TEST_IDS.REST_A]: { id: TEST_IDS.REST_A, is_active: true },
+  [TEST_IDS.REST_B]: { id: TEST_IDS.REST_B, is_active: true },
+  [TEST_IDS.REST_INACTIVE_MEM]: { id: TEST_IDS.REST_INACTIVE_MEM, is_active: true },
+  [TEST_IDS.REST_INACTIVE_VENUE]: { id: TEST_IDS.REST_INACTIVE_VENUE, is_active: false },
+};
+
 const MEMBERSHIPS = [
   { id: 'm1', restaurant_id: TEST_IDS.REST_A, user_id: TEST_IDS.USER_MANAGER, role: 'manager', is_active: true },
   { id: 'm2', restaurant_id: TEST_IDS.REST_INACTIVE_MEM, user_id: TEST_IDS.USER_MANAGER, role: 'owner', is_active: false },
   { id: 'm3', restaurant_id: TEST_IDS.REST_A, user_id: TEST_IDS.USER_WAITER, role: 'waiter', is_active: true },
   { id: 'm4', restaurant_id: TEST_IDS.REST_A, user_id: TEST_IDS.USER_KITCHEN, role: 'kitchen', is_active: true },
+  { id: 'm5', restaurant_id: TEST_IDS.REST_INACTIVE_VENUE, user_id: TEST_IDS.USER_MANAGER, role: 'owner', is_active: true },
 ];
 
 /**
@@ -112,6 +121,13 @@ export const startMockSupabaseServer = async () => {
       const profile = PROFILES[idParam] || null;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(profile ? [profile] : []));
+    }
+
+    if (url.pathname === '/rest/v1/restaurants') {
+      const idParam = (url.searchParams.get('id') || '').replace(/^eq\./, '');
+      const restaurant = RESTAURANTS[idParam] || null;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(restaurant ? [restaurant] : []));
     }
 
     if (url.pathname === '/rest/v1/restaurant_members') {

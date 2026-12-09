@@ -111,4 +111,25 @@ test('requireRestaurantRole validates UUID, membership, role, cross-tenant denia
   );
   assert.equal(dbError.response.statusCode, 500);
   assert.equal(dbError.response.body.error.code, 'INTERNAL_SERVER_ERROR');
+
+  const inactiveVenueBlocked = await runMiddlewareChain(
+    [requireAuth, requireActiveProfile, requireRestaurantRole(['owner'])],
+    errorHandler,
+    { Authorization: 'Bearer token-active-manager', 'X-Restaurant-Id': TEST_IDS.REST_INACTIVE_VENUE }
+  );
+  assert.equal(inactiveVenueBlocked.response.statusCode, 403);
+  assert.equal(inactiveVenueBlocked.response.body.error.code, 'RESTAURANT_INACTIVE');
+
+  const inactiveVenueRecoveryAllowed = await runMiddlewareChain(
+    [
+      requireAuth,
+      requireActiveProfile,
+      requireRestaurantRole(['owner'], { allowInactiveRestaurant: true }),
+    ],
+    errorHandler,
+    { Authorization: 'Bearer token-active-manager', 'X-Restaurant-Id': TEST_IDS.REST_INACTIVE_VENUE }
+  );
+  assert.equal(inactiveVenueRecoveryAllowed.response.statusCode, 200);
+  assert.equal(inactiveVenueRecoveryAllowed.req.membership.role, 'owner');
+  assert.equal(inactiveVenueRecoveryAllowed.req.restaurantId, TEST_IDS.REST_INACTIVE_VENUE);
 });

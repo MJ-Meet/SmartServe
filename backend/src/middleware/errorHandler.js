@@ -81,6 +81,7 @@ const mapPostgresError = (err) => {
         details: null,
       };
     case '40P01':
+    case '40001':
       return {
         statusCode: 409,
         code: 'CONCURRENT_MODIFICATION',

@@ -40,6 +40,7 @@ test('errorHandler maps PostgreSQL, PostgREST, P0001 hints, and Auth errors safe
         ['22P02 invalid uuid', { code: '22P02', message: 'invalid input syntax for type uuid' }, 400, 'INVALID_IDENTIFIER'],
         ['42501 permission', { code: '42501', message: 'violates row-level security policy' }, 403, 'FORBIDDEN'],
         ['40P01 deadlock', { code: '40P01', message: 'deadlock detected' }, 409, 'CONCURRENT_MODIFICATION'],
+        ['40001 serialization failure', { code: '40001', message: 'could not serialize access due to concurrent update' }, 409, 'CONCURRENT_MODIFICATION'],
         ['PGRST116 not found', { code: 'PGRST116', message: '0 rows' }, 404, 'RESOURCE_NOT_FOUND'],
         ['P0001 LAST_ACTIVE_OWNER_REQUIRED', { code: 'P0001', hint: 'LAST_ACTIVE_OWNER_REQUIRED' }, 409, 'LAST_ACTIVE_OWNER_REQUIRED'],
         ['P0001 ACTIVE_MEMBERSHIPS_EXIST', { code: 'P0001', hint: 'ACTIVE_MEMBERSHIPS_EXIST' }, 409, 'ACTIVE_MEMBERSHIPS_EXIST'],
