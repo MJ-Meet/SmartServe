@@ -1,0 +1,23 @@
+{
+  "name": "smartserve-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SmartServe REST API and real-time backend service",
+  "main": "src/server.js",
+  "scripts": {
+    "dev": "nodemon src/server.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mongoose": "^8.10.1",
+    "smartserve-monorepo": "file:..",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  }
+}

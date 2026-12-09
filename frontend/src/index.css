@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  body {
+    background-color: #faf8f5;
+    color: #181512;
+  }
+
+  :focus-visible {
+    outline: 2px solid #c65327;
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .surface-card {
+    @apply rounded-2xl border border-line bg-canvas-surface shadow-card;
+  }
+
+  .grid-backdrop {
+    background-image: linear-gradient(to right, rgba(212, 203, 192, 0.32) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(212, 203, 192, 0.32) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+}
