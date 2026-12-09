@@ -80,7 +80,11 @@ const authenticateSocketHandshake = async (socket, next) => {
       .eq('id', authData.user.id)
       .maybeSingle();
 
-    if (profileError || !profile || profile.is_active !== true) {
+    if (profileError) {
+      return next(new Error('AUTHENTICATION_UNAVAILABLE'));
+    }
+
+    if (!profile || profile.is_active !== true) {
       return next(new Error('ACTIVE_PROFILE_REQUIRED'));
     }
 
@@ -101,7 +105,11 @@ const authenticateSocketHandshake = async (socket, next) => {
       .eq('is_active', true)
       .maybeSingle();
 
-    if (membershipError || !membership) {
+    if (membershipError) {
+      return next(new Error('AUTHENTICATION_UNAVAILABLE'));
+    }
+
+    if (!membership) {
       return next(new Error('RESTAURANT_ACCESS_DENIED'));
     }
 

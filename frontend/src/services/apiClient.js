@@ -21,6 +21,39 @@ export const registerRestaurantIdProvider = (getter) => {
   };
 };
 
+const ABSOLUTE_OR_PROTOCOL_RELATIVE_URL = /^(?:[a-z][a-z\d+\-.]*:|\/\/)/i;
+
+const resolveOrigin = (value) => {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+
+  try {
+    const fallbackOrigin =
+      typeof globalThis !== 'undefined' && globalThis.location?.origin
+        ? globalThis.location.origin
+        : 'http://localhost';
+    return new URL(value, fallbackOrigin).origin;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Ensures Authorization and X-Restaurant-Id headers are attached ONLY to
+ * SmartServe's configured API origin and never leaked to external URLs.
+ */
+export const isTrustedApiTarget = (requestUrl, requestBaseURL = baseURL) => {
+  if (!requestUrl || !ABSOLUTE_OR_PROTOCOL_RELATIVE_URL.test(requestUrl)) {
+    return true;
+  }
+
+  const targetOrigin = resolveOrigin(requestUrl);
+  const trustedOrigin = resolveOrigin(requestBaseURL);
+
+  return Boolean(targetOrigin && trustedOrigin && targetOrigin === trustedOrigin);
+};
+
 export const apiClient = axios.create({
   baseURL,
   timeout: 10000,
@@ -31,6 +64,15 @@ export const apiClient = axios.create({
 
 apiClient.interceptors.request.use(async (config) => {
   const headers = config.headers || {};
+
+  if (!isTrustedApiTarget(config.url, config.baseURL || baseURL)) {
+    delete headers.Authorization;
+    delete headers.authorization;
+    delete headers['X-Restaurant-Id'];
+    delete headers['x-restaurant-id'];
+    config.headers = headers;
+    return config;
+  }
 
   if (!headers.Authorization) {
     const token = await getAccessToken();

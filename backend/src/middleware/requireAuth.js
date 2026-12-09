@@ -16,6 +16,22 @@ const extractBearerToken = (authorizationHeader) => {
   return token || null;
 };
 
+const isUpstreamAuthFailure = (error) => {
+  if (!error) {
+    return false;
+  }
+
+  if (error.name === 'AuthRetryableFetchError' || error.status === 0) {
+    return true;
+  }
+
+  if (typeof error.status === 'number' && error.status >= 500) {
+    return true;
+  }
+
+  return false;
+};
+
 /**
  * Authenticates the incoming request using a Supabase Bearer JWT.
  *
@@ -41,9 +57,37 @@ export const requireAuth = asyncHandler(async (req, _res, next) => {
     );
   }
 
-  const { data, error } = await supabasePublic.auth.getUser(token);
+  let data;
+  let error;
+  try {
+    ({ data, error } = await supabasePublic.auth.getUser(token));
+  } catch {
+    return next(
+      new AppError(
+        'Authentication service is temporarily unavailable',
+        503,
+        'AUTH_SERVICE_UNAVAILABLE'
+      )
+    );
+  }
 
-  if (error || !data?.user) {
+  if (error) {
+    if (isUpstreamAuthFailure(error)) {
+      return next(
+        new AppError(
+          'Authentication service is temporarily unavailable',
+          503,
+          'AUTH_SERVICE_UNAVAILABLE'
+        )
+      );
+    }
+
+    return next(
+      new AppError('Invalid or expired authentication token', 401, 'AUTH_TOKEN_INVALID')
+    );
+  }
+
+  if (!data?.user) {
     return next(
       new AppError('Invalid or expired authentication token', 401, 'AUTH_TOKEN_INVALID')
     );
