@@ -40,7 +40,7 @@ This document describes SmartServe's multi-restaurant architecture built on **Re
 ## 2. Monorepo Separation of Concerns
 
 ### Database (`supabase/`)
-- `migrations/001_init_core_schema.sql` — One-time forward PostgreSQL migration creating core tables, triggers, hardened `SECURITY DEFINER` helpers/RPCs, explicit privileges, RLS policies, and pre-commit assertions.
+- `migrations/20261209095000_init_core_schema.sql` — One-time forward PostgreSQL migration creating core tables, triggers, hardened `SECURITY DEFINER` helpers/RPCs, explicit privileges, RLS policies, and pre-commit assertions.
 - `verification/001_post_migration_audit.sql` — Standalone read-only audit queries verifying exact function signatures (`to_regprocedure()`), `postgres` ownership, empty `search_path`, `PUBLIC` ACL absence (`aclexplode()`), and RLS enablement.
 
 ### Backend (`backend/src/`)

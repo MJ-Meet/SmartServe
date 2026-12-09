@@ -22,7 +22,7 @@ SmartServe is a multi-restaurant SaaS platform for cafés and restaurants that c
 SmartServe/
 ├── supabase/
 │   ├── migrations/
-│   │   └── 001_init_core_schema.sql      # Core tables, triggers, RPCs, privileges, RLS & pre-commit assertions
+│   │   └── 20261209095000_init_core_schema.sql  # Core tables, triggers, RPCs, privileges, RLS & pre-commit assertions
 │   └── verification/
 │       └── 001_post_migration_audit.sql  # Standalone exact-signature ownership, search_path & ACL audit queries
 ├── backend/
@@ -121,7 +121,7 @@ Key frontend variables (`frontend/.env`):
 
 ### 3. Apply Database Migration (Separate Step)
 
-Migration `001` ([supabase/migrations/001_init_core_schema.sql](supabase/migrations/001_init_core_schema.sql)) is a one-time forward migration intended to be applied once via Supabase CLI (`supabase db push`) and verified with [supabase/verification/001_post_migration_audit.sql](supabase/verification/001_post_migration_audit.sql).
+Migration `001` ([supabase/migrations/20261209095000_init_core_schema.sql](supabase/migrations/20261209095000_init_core_schema.sql)) is a one-time forward migration intended to be applied once via Supabase CLI (`supabase db push`) and verified with [supabase/verification/001_post_migration_audit.sql](supabase/verification/001_post_migration_audit.sql).
 
 ### 4. Run in Development
 

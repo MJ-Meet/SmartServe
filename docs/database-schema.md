@@ -2,7 +2,7 @@
 
 SmartServe uses **Supabase PostgreSQL** with **UUID primary keys**, **composite foreign keys**, **explicit least-privilege PostgreSQL grants**, and **Row Level Security (RLS)**.
 
-- **Migration `001` (Implemented in `supabase/migrations/001_init_core_schema.sql`):** `public.restaurants`, `public.profiles`, `public.restaurant_members`, triggers, hardened `SECURITY DEFINER` helpers & RPCs, explicit grants, RLS policies, and pre-commit assertions.
+- **Migration `001` (Implemented in `supabase/migrations/20261209095000_init_core_schema.sql`):** `public.restaurants`, `public.profiles`, `public.restaurant_members`, triggers, hardened `SECURITY DEFINER` helpers & RPCs, explicit grants, RLS policies, and pre-commit assertions.
 - **Migrations `002`–`004` (Planned for Phases 3–5):** `tables`, `menu_categories`, `menu_items`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests`, `inventory_items`, `bills`.
 
 ---
