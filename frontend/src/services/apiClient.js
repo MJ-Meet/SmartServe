@@ -101,12 +101,22 @@ apiClient.interceptors.request.use(async (config) => {
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
-    const serverMessage = error.response?.data?.error?.message;
+    const apiError = error.response?.data?.error || null;
+    const serverMessage = apiError?.message || null;
     const normalizedError = new Error(
       serverMessage || error.message || 'Unable to reach SmartServe API'
     );
     normalizedError.status = error.response?.status || null;
-    normalizedError.code = error.response?.data?.error?.code || error.code || 'NETWORK_ERROR';
+    normalizedError.code = apiError?.code || error.code || 'NETWORK_ERROR';
+    normalizedError.details = apiError?.details || null;
+    normalizedError.serverMessage = serverMessage;
+
+    const retryHeader = Number.parseInt(error.response?.headers?.['retry-after'] || '', 10);
+    const retryFromDetails = apiError?.details?.retryAfterSeconds;
+    normalizedError.retryAfterSeconds =
+      (Number.isFinite(retryFromDetails) && retryFromDetails > 0 ? retryFromDetails : null) ||
+      (Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : null);
+
     return Promise.reject(normalizedError);
   }
 );

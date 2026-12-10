@@ -162,7 +162,7 @@ export const extractSessionBinding = (session) => {
       typeof payload?.session_id === 'string' ? payload.session_id.trim() : '';
     const sub = typeof payload?.sub === 'string' ? payload.sub.trim() : '';
 
-    if (!sessionId || (sub && sub !== userId)) {
+    if (!sessionId || !sub || sub !== userId) {
       return null;
     }
 

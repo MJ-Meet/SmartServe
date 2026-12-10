@@ -332,7 +332,27 @@ test('D1-D5: Initial hydration race, User A->B isolation, stale /api/me discard,
   assert.equal(harness.getAuth().accountStatus, 'active_no_restaurants');
   assert.equal(harness.getAuth().profile.fullName, 'Bob');
 
-  // 5. Out-of-order storage reconciliation: storage sync starts, then SIGNED_OUT fires before storage resolves
+  // 5a. Concurrent storage reconciliation race:
+  // Older storage sync starts first (would return stale User A), newer storage sync starts
+  // second and resolves first with current User B (a no-op that does NOT increment authEventSeqRef).
+  // When the older storage sync finally resolves, storageSyncGenRef MUST discard it!
+  const olderStorageSync = createDeferred();
+  const newerStorageSync = createDeferred();
+  storageGetSessionQueue.push(olderStorageSync, newerStorageSync);
+  dom.win.dispatchStorage('sb-local-auth-token');
+  dom.win.dispatchStorage('sb-local-auth-token');
+  await flush(2);
+  newerStorageSync.resolve({ data: { session: sessB } });
+  await flush(2);
+  olderStorageSync.resolve({ data: { session: sessA } });
+  await flush(3);
+  assert.equal(
+    harness.getAuth().user.id,
+    'user-B',
+    'Older concurrent storage reconciliation must not override newer storage reconciliation'
+  );
+
+  // 5b. Out-of-order storage reconciliation: storage sync starts, then SIGNED_OUT fires before storage resolves
   const slowStorageSync = createDeferred();
   storageGetSessionQueue.push(slowStorageSync);
   dom.win.dispatchStorage('sb-local-auth-token');

@@ -18,5 +18,6 @@ export const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Restaurant-Id'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Restaurant-Id', 'Idempotency-Key'],
+  exposedHeaders: ['Retry-After'],
 };

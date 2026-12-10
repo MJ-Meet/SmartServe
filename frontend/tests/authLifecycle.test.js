@@ -66,6 +66,18 @@ test('L1: buildAuthCallbackUrl preserves recovery params, extractSessionBinding 
   });
   const noSidJwt = makeFakeJwt({ sub: 'u-1' });
   assert.equal(extractSessionBinding({ user: { id: 'u-1' }, access_token: noSidJwt }), null);
+  const noSubJwt = makeFakeJwt({ session_id: 'sess-123' });
+  assert.equal(
+    extractSessionBinding({ user: { id: 'u-1' }, access_token: noSubJwt }),
+    null,
+    'JWT missing sub claim must fail closed'
+  );
+  const emptySubJwt = makeFakeJwt({ sub: '   ', session_id: 'sess-123' });
+  assert.equal(
+    extractSessionBinding({ user: { id: 'u-1' }, access_token: emptySubJwt }),
+    null,
+    'JWT with blank sub claim must fail closed'
+  );
   const wrongSubJwt = makeFakeJwt({ sub: 'u-other', session_id: 'sess-123' });
   assert.equal(extractSessionBinding({ user: { id: 'u-1' }, access_token: wrongSubJwt }), null);
 });

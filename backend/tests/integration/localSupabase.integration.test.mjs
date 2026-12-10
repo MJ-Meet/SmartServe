@@ -206,6 +206,7 @@ test.before(async () => {
     global: { headers: { Authorization: `Bearer ${sessions.OWNER_A.accessToken}` } },
   });
   const { data: onboardA, error: errA } = await ownerAClient.rpc('onboard_restaurant_owner', {
+    p_request_id: crypto.randomUUID(),
     p_full_name: 'Alice Owner A',
     p_restaurant_name: 'Alpha Int Cafe',
     p_slug: 'int-alpha-cafe',
@@ -215,6 +216,7 @@ test.before(async () => {
   restAId = onboardA.restaurant.id;
 
   const { data: onboardC, error: errC } = await ownerAClient.rpc('onboard_restaurant_owner', {
+    p_request_id: crypto.randomUUID(),
     p_full_name: 'Alice Owner A',
     p_restaurant_name: 'Gamma Inactive Cafe',
     p_slug: 'int-gamma-inactive',
@@ -234,6 +236,7 @@ test.before(async () => {
     global: { headers: { Authorization: `Bearer ${sessions.OWNER_B.accessToken}` } },
   });
   const { data: onboardB, error: errB } = await ownerBClient.rpc('onboard_restaurant_owner', {
+    p_request_id: crypto.randomUUID(),
     p_full_name: 'Bob Owner B',
     p_restaurant_name: 'Beta Int Bistro',
     p_slug: 'int-beta-bistro',
@@ -326,6 +329,7 @@ test.before(async () => {
 
   testApp.post('/_test/trigger-dup-slug', requireAuth, async (req, res, next) => {
     const { error } = await req.supabase.rpc('onboard_restaurant_owner', {
+      p_request_id: crypto.randomUUID(),
       p_full_name: 'Dup Test',
       p_restaurant_name: 'Dup Cafe',
       p_slug: 'int-alpha-cafe',
@@ -477,7 +481,7 @@ test('I2: Full Express -> PostgreSQL RLS authorization chain, isolation, inactiv
   });
   assert.equal(dupRes.status, 409);
   const dupBody = await dupRes.json();
-  assert.equal(dupBody.error.code, 'DUPLICATE_RESOURCE');
+  assert.equal(dupBody.error.code, 'DUPLICATE_SLUG');
   assert.equal(JSON.stringify(dupBody).includes('uq_restaurants_slug'), false);
 
   const lastOwnerRes = await fetch(`${baseUrl}/_test/trigger-last-owner`, {

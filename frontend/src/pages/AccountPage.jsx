@@ -1,14 +1,17 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
+  ArrowRight,
   Building2,
   CheckCircle2,
   Clock,
   Loader2,
   LogOut,
+  PlusCircle,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Store,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -23,9 +26,9 @@ const ACCOUNT_STATUS_META = {
     badgeTone: 'brand',
     badgeLabel: 'Profile Pending Setup',
     icon: UserPlus,
-    title: 'Your SmartServe login is active — profile setup comes next',
+    title: 'Your SmartServe login is active — create your first restaurant workspace',
     description:
-      'Your Supabase Auth account is verified, and you do not have a SmartServe application profile yet. Restaurant owner onboarding (Phase 2.2) or staff invitation acceptance (Phase 2.3) will provision your profile and workspace role atomically.',
+      'Your Supabase Auth account is verified and ready for restaurant onboarding. Complete the 3-step setup wizard to provision your owner profile, restaurant workspace, and owner membership atomically.',
   },
   profile_deactivated: {
     badgeTone: 'danger',
@@ -33,7 +36,7 @@ const ACCOUNT_STATUS_META = {
     icon: ShieldAlert,
     title: 'Your SmartServe profile is currently deactivated',
     description:
-      'Your Supabase authentication session is valid, but your SmartServe application profile is inactive. Protected restaurant operations remain blocked until an administrator reactivates your account.',
+      'Your Supabase authentication session is valid, but your SmartServe application profile is inactive. Protected restaurant operations and onboarding remain blocked until an administrator reactivates your account.',
   },
   active_no_restaurants: {
     badgeTone: 'neutral',
@@ -41,7 +44,7 @@ const ACCOUNT_STATUS_META = {
     icon: UserCheck,
     title: 'Your SmartServe profile is active with no current restaurant membership',
     description:
-      'You are not currently assigned to an active restaurant workspace. In Phase 2.2 and 2.3, you will be able to onboard a new restaurant or accept a staff invitation.',
+      'You are not currently assigned to an active restaurant workspace. Launch a new restaurant workspace now, or wait for a staff invitation in Phase 2.3.',
   },
   active_with_restaurants: {
     badgeTone: 'success',
@@ -49,7 +52,7 @@ const ACCOUNT_STATUS_META = {
     icon: ShieldCheck,
     title: 'Your SmartServe profile and restaurant memberships are verified',
     description:
-      'Your identity and restaurant roles have been verified through Express and PostgreSQL Row Level Security. Full workspace switching and owner dashboards arrive in Phase 2.2.',
+      'Your identity and restaurant roles have been verified through Express and PostgreSQL Row Level Security. You can create an additional restaurant workspace within your account quota.',
   },
 };
 
@@ -71,6 +74,12 @@ export function AccountPage() {
 
   const statusMeta = ACCOUNT_STATUS_META[accountStatus] || ACCOUNT_STATUS_META.profile_missing;
   const StatusIcon = statusMeta.icon;
+  const isEmailConfirmed = Boolean(account?.authUser?.emailConfirmed ?? user?.email_confirmed_at);
+  const canOnboardRestaurant =
+    !accountLoading &&
+    !accountError &&
+    isEmailConfirmed &&
+    ['profile_missing', 'active_no_restaurants', 'active_with_restaurants'].includes(accountStatus);
 
   const handleSignOut = async () => {
     setSignOutError('');
@@ -92,7 +101,7 @@ export function AccountPage() {
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-mono text-xs uppercase tracking-[0.14em] text-brand-hover">
-                Authenticated Session · Phase 2.1
+                Authenticated Session · Phase 2.2
               </p>
               <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
                 SmartServe Account
@@ -196,6 +205,15 @@ export function AccountPage() {
                   <p className="text-sm leading-relaxed text-ink-secondary">
                     {statusMeta.description}
                   </p>
+                  {canOnboardRestaurant && memberships.length === 0 && (
+                    <div className="pt-3">
+                      <Button as={Link} to="/onboarding" size="md">
+                        <Store className="h-4 w-4" aria-hidden="true" />
+                        <span>Set up your restaurant</span>
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -204,11 +222,19 @@ export function AccountPage() {
           {/* Read-only Restaurant Membership Preview (if any exist) */}
           {!accountLoading && memberships.length > 0 && (
             <div className="surface-card p-6 sm:p-7">
-              <div className="flex items-center gap-2.5">
-                <Building2 className="h-4 w-4 text-brand-hover" aria-hidden="true" />
-                <h2 className="text-base font-semibold text-ink">
-                  Verified Restaurant Memberships ({memberships.length})
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Building2 className="h-4 w-4 text-brand-hover" aria-hidden="true" />
+                  <h2 className="text-base font-semibold text-ink">
+                    Verified Restaurant Memberships ({memberships.length})
+                  </h2>
+                </div>
+                {canOnboardRestaurant && (
+                  <Button as={Link} to="/onboarding" variant="secondary" size="sm">
+                    <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>Create another restaurant</span>
+                  </Button>
+                )}
               </div>
               <ul className="mt-4 divide-y divide-line rounded-xl border border-line">
                 {memberships.map((m) => (
@@ -236,13 +262,12 @@ export function AccountPage() {
             </div>
           )}
 
-          {/* Phase 2.2 / 2.3 Scope Notice */}
+          {/* Phase 2.3 Scope Notice */}
           <div className="rounded-2xl border border-line bg-canvas-subtle/70 p-5 text-sm leading-relaxed text-ink-secondary">
-            <p className="font-semibold text-ink">Next milestone: Phase 2.2 &amp; 2.3</p>
+            <p className="font-semibold text-ink">Upcoming milestones: Phase 2.3+</p>
             <p className="mt-1">
-              Restaurant creation, workspace switching, owner dashboards, and staff invitation
-              provisioning are intentionally gated until database-layer onboarding quotas and
-              invitation RPCs are deployed in Phase 2.2 and 2.3.
+              Workspace switching, staff invitations, owner operations dashboards, menu management,
+              and QR guest ordering arrive in subsequent phases.
             </p>
             {account?.authUser?.id && (
               <p className="mt-2 font-mono text-xs text-ink-secondary">

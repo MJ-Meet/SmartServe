@@ -11,6 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createClient } from '@supabase/supabase-js';
@@ -220,6 +221,7 @@ test('P21-A2: GET /api/me accurately classifies profile_missing, profile_deactiv
     global: { headers: { Authorization: `Bearer ${owner.token}` } },
   });
   const { error: onboardErr } = await ownerClient.rpc('onboard_restaurant_owner', {
+    p_request_id: crypto.randomUUID(),
     p_full_name: 'Phase 21 Owner',
     p_restaurant_name: 'Phase 21 Cafe',
     p_slug: 'p21-owner-cafe',

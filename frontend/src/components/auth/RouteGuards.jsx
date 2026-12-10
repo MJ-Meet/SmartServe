@@ -1,5 +1,5 @@
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Loader2, RefreshCw, LogOut, ShieldAlert } from 'lucide-react';
+import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Loader2, RefreshCw, LogOut, ShieldAlert, MailCheck, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { sanitizeRedirectPath } from '../../utils/authValidation';
 import { Button } from '../common/Button';
@@ -170,6 +170,144 @@ export function ProtectedRoute({
         onRetry={() => refreshAccount()}
         onSignOut={() => signOut().catch(() => {})}
       />
+    );
+  }
+
+  return children || <Outlet />;
+}
+
+const ELIGIBLE_ONBOARDING_STATUSES = new Set([
+  'profile_missing',
+  'active_no_restaurants',
+  'active_with_restaurants',
+]);
+
+/**
+ * Frontend UX guard for restaurant onboarding routes (/onboarding).
+ *
+ * Uses authoritative GET /api/me status (note: PostgreSQL + Express remain the
+ * security boundary; frontend recovery state is a UX boundary only):
+ *  - Permits: verified email + (profile_missing | active_no_restaurants | active_with_restaurants)
+ *  - Rejects: unauthenticated, active recovery flow, unconfirmed email,
+ *    deactivated profile, or unverifiable account status (fails closed).
+ */
+export function OnboardingEligibleRoute({ children }) {
+  const {
+    initialized,
+    isAuthenticated,
+    isRecoverySession,
+    account,
+    accountStatus,
+    accountLoading,
+    accountError,
+    refreshAccount,
+    signOut,
+  } = useAuth();
+  const location = useLocation();
+
+  if (!initialized) {
+    return <AuthLoadingScreen />;
+  }
+
+  if (!isAuthenticated) {
+    const requested = `${location.pathname}${location.search}`;
+    const safeNext = sanitizeRedirectPath(requested, '/onboarding');
+    return <Navigate to={`/login?next=${encodeURIComponent(safeNext)}`} replace />;
+  }
+
+  if (isRecoverySession) {
+    return <Navigate to="/reset-password" replace />;
+  }
+
+  if (accountLoading) {
+    return <AuthLoadingScreen message="Checking onboarding eligibility..." />;
+  }
+
+  if (accountError || !account || !accountStatus) {
+    return (
+      <FailClosedGate
+        title="Unable to verify onboarding eligibility"
+        description={
+          accountError ||
+          'SmartServe could not confirm your account status. Onboarding is paused until verification succeeds.'
+        }
+        onRetry={() => refreshAccount()}
+        onSignOut={() => signOut().catch(() => {})}
+      />
+    );
+  }
+
+  if (account.authUser?.emailConfirmed !== true) {
+    return (
+      <div className="flex min-h-[70vh] items-center justify-center bg-canvas px-4 py-12">
+        <div className="surface-card w-full max-w-md space-y-5 p-6 sm:p-8">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-canvas text-brand-hover">
+              <MailCheck className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h1 className="text-lg font-bold text-ink">Confirm your email first</h1>
+              <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+                Your email address must be verified before you can provision a restaurant workspace.
+              </p>
+            </div>
+          </div>
+          <AuthAlert tone="warning" title="Email verification required">
+            Open the verification link sent to {account.authUser?.email || 'your email address'} or
+            request a new confirmation link.
+          </AuthAlert>
+          <div className="flex flex-col gap-2.5 sm:flex-row">
+            <Button as={Link} to="/verify-email" size="md" className="flex-1">
+              Verify email
+            </Button>
+            <Button as={Link} to="/account" variant="secondary" size="md" className="flex-1">
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Back to account
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (accountStatus === 'profile_deactivated' || !ELIGIBLE_ONBOARDING_STATUSES.has(accountStatus)) {
+    return (
+      <div className="flex min-h-[70vh] items-center justify-center bg-canvas px-4 py-12">
+        <div className="surface-card w-full max-w-md space-y-5 p-6 sm:p-8">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-canvas text-[#9A2C1B]">
+              <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h1 className="text-lg font-bold text-ink">Onboarding unavailable</h1>
+              <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+                {accountStatus === 'profile_deactivated'
+                  ? 'Your SmartServe profile is currently deactivated and cannot create new restaurant workspaces.'
+                  : 'Your account is not eligible for restaurant onboarding at this time.'}
+              </p>
+            </div>
+          </div>
+          <AuthAlert tone="error">
+            Contact a SmartServe administrator if you believe your profile should be reactivated.
+          </AuthAlert>
+          <div className="flex flex-col gap-2.5 sm:flex-row">
+            <Button as={Link} to="/account" variant="secondary" size="md" className="flex-1">
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Return to account
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              className="flex-1"
+              onClick={() => signOut().catch(() => {})}
+            >
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              Sign out
+            </Button>
+          </div>
+        </div>
+      </div>
     );
   }
 

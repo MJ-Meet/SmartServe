@@ -2,11 +2,14 @@ import { useCallback } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AppProvider, useAppContext } from './context/AppContext';
 import { AuthProvider } from './context/AuthContext';
-import { GuestOnlyRoute, ProtectedRoute } from './components/auth/RouteGuards';
+import { GuestOnlyRoute, OnboardingEligibleRoute, ProtectedRoute } from './components/auth/RouteGuards';
 import { MainLayout } from './layouts/MainLayout';
 import { HomePage } from './pages/HomePage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { AccountPage } from './pages/AccountPage';
+import { OnboardingPage } from './pages/OnboardingPage';
+import { OnboardingSuccessPage } from './pages/OnboardingSuccessPage';
+import { clearPendingOnboardingState } from './utils/onboardingValidation';
 import { LoginPage } from './pages/auth/LoginPage';
 import { RegisterPage } from './pages/auth/RegisterPage';
 import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
@@ -18,6 +21,7 @@ function AuthWithTenantCleanup({ children }) {
   const { setActiveRestaurant } = useAppContext();
   const handleIdentityChange = useCallback(() => {
     setActiveRestaurant(null);
+    clearPendingOnboardingState();
   }, [setActiveRestaurant]);
 
   return <AuthProvider onIdentityChange={handleIdentityChange}>{children}</AuthProvider>;
@@ -47,6 +51,11 @@ export default function App() {
 
               <Route element={<ProtectedRoute />}>
                 <Route path="/account" element={<AccountPage />} />
+                <Route path="/onboarding/success" element={<OnboardingSuccessPage />} />
+              </Route>
+
+              <Route element={<OnboardingEligibleRoute />}>
+                <Route path="/onboarding" element={<OnboardingPage />} />
               </Route>
 
               <Route path="*" element={<NotFoundPage />} />

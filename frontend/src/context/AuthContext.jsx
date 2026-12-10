@@ -109,6 +109,7 @@ export function AuthProvider({
   const activeUserIdRef = useRef(null);
   const activeSessionBindingRef = useRef(null);
   const authEventSeqRef = useRef(0);
+  const storageSyncGenRef = useRef(0);
   const accountRequestGenRef = useRef(0);
   const accountAbortRef = useRef(null);
 
@@ -294,19 +295,24 @@ export function AuthProvider({
       });
 
     // Generation-guarded cross-tab synchronization: newer auth events always win,
-    // and out-of-order storage getSession() snapshots are discarded.
+    // and an independent storageSyncGenRef ensures older concurrent getSession()
+    // requests can never override newer storage reconciliation requests.
     const handleStorageEvent = (e) => {
       if (!mounted) return;
       if (e.key && !e.key.includes('auth-token') && e.key !== RECOVERY_BINDING_STORAGE_KEY) {
         return;
       }
 
+      storageSyncGenRef.current += 1;
+      const syncGen = storageSyncGenRef.current;
       const seqBeforeSync = authEventSeqRef.current;
       activeClient.auth
         .getSession()
         .then(({ data }) => {
           if (!mounted) return;
-          if (authEventSeqRef.current !== seqBeforeSync) return;
+          if (syncGen !== storageSyncGenRef.current || authEventSeqRef.current !== seqBeforeSync) {
+            return;
+          }
 
           const nextSession = data?.session ?? null;
           const nextBinding = extractSessionBinding(nextSession);

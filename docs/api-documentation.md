@@ -117,11 +117,21 @@ Verifies Express API reachability, Socket.IO status, and Supabase API availabili
 
 ---
 
-## 5. Planned Endpoints & Socket.IO Channels (Upcoming Phases)
+## 5. Implemented & Planned Endpoints
+
+### `GET /api/me` *(Implemented — Phase 2.1)*
+- **Middleware:** `requireAuth` (does not require `public.profiles` so new accounts can inspect onboarding eligibility).
+- **Returns:** `{ authUser: { id, email, emailConfirmed }, accountStatus, profile, memberships }`.
+
+### `POST /api/restaurants/onboard` *(Implemented — Phase 2.2)*
+- **Middleware:** `requireAuth` → `onboardingRateLimiter` (supplemental burst limiter) → `onboardRestaurantHandler` → `req.supabase.rpc('onboard_restaurant_owner', ...)`.
+- **Headers:** `Authorization: Bearer <jwt>`, optional `Idempotency-Key: <uuid>` (must match `body.requestId` if both are supplied).
+- **Success:** `201 Created` on fresh provisioning; `200 OK` on authorized idempotent replay (`idempotentReplay: true`).
+- **Normalized Errors:** `400 VALIDATION_ERROR` / `INVALID_REQUEST_ID`, `403 UNCONFIRMED_EMAIL` / `ACCOUNT_SUSPENDED` / `PROFILE_DEACTIVATED` / `LIFETIME_CREATION_QUOTA_EXCEEDED` / `ONBOARDING_REPLAY_UNAUTHORIZED`, `409 DUPLICATE_SLUG` / `IDEMPOTENCY_KEY_CONFLICT` / `CONCURRENT_MODIFICATION`, `410 ONBOARDING_RESTAURANT_DELETED`, `429 ROLLING_CREATION_QUOTA_EXCEEDED` / `ONBOARDING_RATE_LIMITED` (with `Retry-After` header), `503 SERVICE_UNAVAILABLE`.
 
 | Phase | Domain | Planned Routes / Middleware |
 | --- | --- | --- |
-| **Phase 2.2** | Onboarding & Membership | `POST /api/onboarding/restaurant` (`requireAuth` only → `onboard_restaurant_owner` RPC), `GET /api/me` (`requireAuth` + `requireActiveProfile`), `POST /api/memberships/leave` (`requireAuth` + `requireActiveProfile` → `leave_restaurant` RPC), staff endpoints (`requireAuth` + `requireActiveProfile` + `requireRestaurantRole`) |
+| **Phase 2.3** | Invitations & Workspace Switching | `POST /api/memberships/leave` (`requireAuth` + `requireActiveProfile` → `leave_restaurant` RPC), staff invitation endpoints (`accept_restaurant_invitation`), workspace switcher |
 | **Phase 3** | Menus & Tables | `GET/POST/PATCH/DELETE /api/menu/categories`, `GET/POST/PATCH/DELETE /api/menu/items`, `GET/POST/PATCH /api/tables`, `GET /api/public/qr/:qrToken` |
 | **Phase 4** | Orders & Service | `POST /api/public/qr/orders`, `GET /api/orders/kitchen`, `PATCH /api/orders/:id/status`, `POST /api/public/qr/service-requests`, `PATCH /api/service-requests/:id` |
 | **Phase 5** | Bills, Inventory & Analytics | `GET /api/bills/:sessionId`, `GET/POST/PATCH /api/inventory`, `GET /api/analytics/summary` |
