@@ -1,7 +1,9 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
+import { Loader2, RefreshCw, LogOut, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { sanitizeRedirectPath } from '../../utils/authValidation';
+import { Button } from '../common/Button';
+import { AuthAlert } from './AuthAlert';
 
 export function AuthLoadingScreen({ message = 'Verifying session...' }) {
   return (
@@ -18,10 +20,45 @@ export function AuthLoadingScreen({ message = 'Verifying session...' }) {
   );
 }
 
+function FailClosedGate({ title, description, onRetry, onSignOut }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
+      <div className="surface-card w-full max-w-md space-y-5 p-6 sm:p-8">
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-canvas text-ink">
+            <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <h1 className="text-lg font-bold text-ink">{title}</h1>
+            <p className="mt-1 text-sm leading-relaxed text-ink-secondary">{description}</p>
+          </div>
+        </div>
+        <AuthAlert tone="error">
+          Access to this protected route is paused until SmartServe verifies your account status.
+        </AuthAlert>
+        <div className="flex flex-col gap-2.5 sm:flex-row">
+          {onRetry && (
+            <Button type="button" variant="secondary" size="md" className="flex-1" onClick={onRetry}>
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Retry check</span>
+            </Button>
+          )}
+          {onSignOut && (
+            <Button type="button" variant="primary" size="md" className="flex-1" onClick={onSignOut}>
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              <span>Sign out</span>
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
- * Restricts guest-only routes (/login, /register, /forgot-password) from
- * already-authenticated users, redirecting them to a validated internal path
- * without redirect loops.
+ * Restricts guest-only routes (/login, /register, /forgot-password):
+ * - Verified recovery sessions are redirected to /reset-password
+ * - Normal authenticated sessions are redirected to a validated internal path
  */
 export function GuestOnlyRoute({ children }) {
   const { initialized, isAuthenticated, isRecoverySession } = useAuth();
@@ -31,7 +68,11 @@ export function GuestOnlyRoute({ children }) {
     return <AuthLoadingScreen />;
   }
 
-  if (isAuthenticated && !isRecoverySession) {
+  if (isAuthenticated && isRecoverySession) {
+    return <Navigate to="/reset-password" replace />;
+  }
+
+  if (isAuthenticated) {
     const params = new URLSearchParams(location.search);
     const target = sanitizeRedirectPath(params.get('next'), '/account');
     return <Navigate to={target} replace />;
@@ -41,16 +82,18 @@ export function GuestOnlyRoute({ children }) {
 }
 
 /**
- * Protects authenticated routes. Distinguishes:
- *  1. Unauthenticated -> redirect to /login?next=<validated-path>
- *  2. Authenticated without profile (accountStatus === 'profile_missing')
- *  3. Deactivated profile (accountStatus === 'profile_deactivated')
- *  4. Active profile with or without restaurant memberships
+ * Protects authenticated routes (frontend UX guard — backend JWT + PostgreSQL RLS
+ * remain the authoritative security boundary).
  *
- * By default (requireActiveProfile=false), allows all authenticated states
- * (e.g., /account or future /onboarding/restaurant) while exposing authoritative
- * server-verified accountStatus. Future workspace routes pass
- * requireActiveProfile / requireMembership to enforce stricter gates.
+ * Explicitly distinguishes all 10 states and FAILS CLOSED when required account or
+ * membership status cannot be verified:
+ *  1. Auth initialization -> loading screen (zero content flash)
+ *  2. Unauthenticated -> /login?next=<validated-path>
+ *  3. Verified recovery session -> /reset-password (blocks ordinary app entry)
+ *  4. Account verification loading (when profile/membership required) -> loading screen
+ *  5. Account verification failure -> FailClosedGate (never bypasses)
+ *  6. Missing profile / deactivated profile / missing membership -> redirect to
+ *     fallbackPath, or FailClosedGate if already on fallbackPath (never bypasses)
  */
 export function ProtectedRoute({
   children,
@@ -58,7 +101,16 @@ export function ProtectedRoute({
   requireMembership = false,
   fallbackPath = '/account',
 }) {
-  const { initialized, isAuthenticated, accountLoading, accountStatus } = useAuth();
+  const {
+    initialized,
+    isAuthenticated,
+    isRecoverySession,
+    accountLoading,
+    accountError,
+    accountStatus,
+    refreshAccount,
+    signOut,
+  } = useAuth();
   const location = useLocation();
 
   if (!initialized) {
@@ -75,20 +127,50 @@ export function ProtectedRoute({
     return <Navigate to={loginTarget} replace />;
   }
 
-  if ((requireActiveProfile || requireMembership) && accountLoading) {
-    return <AuthLoadingScreen message="Loading SmartServe account..." />;
+  // Verified password recovery users must complete or cancel recovery before entering app routes
+  if (isRecoverySession) {
+    return <Navigate to="/reset-password" replace />;
   }
 
-  if (requireActiveProfile && !['active_no_restaurants', 'active_with_restaurants'].includes(accountStatus)) {
-    if (location.pathname !== fallbackPath) {
-      return <Navigate to={fallbackPath} replace />;
-    }
+  const needsServerStatus = requireActiveProfile || requireMembership;
+
+  if (needsServerStatus && accountLoading) {
+    return <AuthLoadingScreen message="Verifying SmartServe account..." />;
   }
 
-  if (requireMembership && accountStatus !== 'active_with_restaurants') {
-    if (location.pathname !== fallbackPath) {
-      return <Navigate to={fallbackPath} replace />;
+  if (needsServerStatus && (accountError || !accountStatus)) {
+    return (
+      <FailClosedGate
+        title="Unable to verify account status"
+        description={accountError || 'SmartServe could not confirm your profile and permissions.'}
+        onRetry={() => refreshAccount()}
+        onSignOut={() => signOut().catch(() => {})}
+      />
+    );
+  }
+
+  const hasActiveProfile = ['active_no_restaurants', 'active_with_restaurants'].includes(
+    accountStatus
+  );
+  const hasMembership = accountStatus === 'active_with_restaurants';
+
+  if ((requireActiveProfile && !hasActiveProfile) || (requireMembership && !hasMembership)) {
+    const safeFallback = sanitizeRedirectPath(fallbackPath, '/account');
+    if (location.pathname !== safeFallback) {
+      return <Navigate to={safeFallback} replace />;
     }
+    return (
+      <FailClosedGate
+        title="Access requirements not met"
+        description={
+          accountStatus === 'profile_deactivated'
+            ? 'Your SmartServe profile is deactivated.'
+            : 'An active SmartServe profile and restaurant membership are required for this page.'
+        }
+        onRetry={() => refreshAccount()}
+        onSignOut={() => signOut().catch(() => {})}
+      />
+    );
   }
 
   return children || <Outlet />;

@@ -30,8 +30,12 @@ export function Navbar() {
 
   const handleSignOut = async () => {
     setMobileMenuOpen(false);
-    await signOut();
-    navigate('/login', { replace: true });
+    try {
+      await signOut();
+      navigate('/login', { replace: true });
+    } catch {
+      // AuthContext retains active session when sign-out fails; no false redirect
+    }
   };
 
   return (

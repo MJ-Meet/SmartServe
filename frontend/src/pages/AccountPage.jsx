@@ -67,18 +67,19 @@ export function AccountPage() {
   } = useAuth();
   const navigate = useNavigate();
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
 
   const statusMeta = ACCOUNT_STATUS_META[accountStatus] || ACCOUNT_STATUS_META.profile_missing;
   const StatusIcon = statusMeta.icon;
 
   const handleSignOut = async () => {
+    setSignOutError('');
     setSigningOut(true);
     try {
       await signOut();
-      navigate('/login', {
-        replace: true,
-        state: { message: 'You have been signed out safely.' },
-      });
+      navigate('/login', { replace: true });
+    } catch {
+      setSignOutError('Unable to sign out right now. Please check your connection and try again.');
     } finally {
       setSigningOut(false);
     }
@@ -133,6 +134,12 @@ export function AccountPage() {
               </Button>
             </div>
           </div>
+
+          {signOutError && (
+            <AuthAlert tone="error" title="Sign-out failed">
+              {signOutError}
+            </AuthAlert>
+          )}
 
           {accountError && (
             <AuthAlert tone="warning" title="Could not reach SmartServe API (/api/me)">

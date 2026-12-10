@@ -1,93 +1,65 @@
 import { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2, ArrowRight } from 'lucide-react';
 import { AuthLayout } from '../../layouts/AuthLayout';
 import { AuthAlert } from '../../components/auth/AuthAlert';
 import { Button } from '../../components/common/Button';
-import { isSupabaseConfigured, supabase } from '../../services/supabaseClient';
+import { useAuth } from '../../context/AuthContext';
+import { redeemAuthCallback } from '../../services/authService';
 import { sanitizeRedirectPath } from '../../utils/authValidation';
-
-const ALLOWED_OTP_TYPES = new Set(['signup', 'recovery', 'email', 'invite', 'email_change']);
 
 export function AuthCallbackPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
+  const { markRecoverySessionVerified } = useAuth();
 
   const [callbackError, setCallbackError] = useState('');
-  const [isRecoveryFlow, setIsRecoveryFlow] = useState(
-    searchParams.get('type') === 'recovery' || searchParams.get('next') === '/reset-password'
-  );
+  const [isRecoveryFlow, setIsRecoveryFlow] = useState(() => {
+    const sp = new URLSearchParams(location.search);
+    const hp = new URLSearchParams(location.hash?.startsWith('#') ? location.hash.slice(1) : '');
+    return (
+      sp.get('type') === 'recovery' ||
+      hp.get('type') === 'recovery' ||
+      sp.get('next') === '/reset-password'
+    );
+  });
 
   useEffect(() => {
     let active = true;
+    const rawSearch = location.search;
+    const rawHash = location.hash;
+
+    // Immediately scrub sensitive auth tokens/codes from the browser URL bar
+    if (
+      typeof window !== 'undefined' &&
+      window.history?.replaceState &&
+      (window.location.search || window.location.hash)
+    ) {
+      window.history.replaceState({}, document.title, '/auth/callback');
+    }
 
     const processCallback = async () => {
-      if (!isSupabaseConfigured || !supabase) {
-        if (active) setCallbackError('Authentication service is not configured.');
-        return;
-      }
-
-      const hashParams = new URLSearchParams(
-        location.hash?.startsWith('#') ? location.hash.slice(1) : ''
-      );
-
-      const urlError = searchParams.get('error') || hashParams.get('error');
-      const urlErrorCode = searchParams.get('error_code') || hashParams.get('error_code');
-      const typeParam = searchParams.get('type') || hashParams.get('type') || '';
-      const nextParam = searchParams.get('next');
-
-      const recovery = typeParam === 'recovery' || nextParam === '/reset-password';
-      if (active) setIsRecoveryFlow(recovery);
-
-      if (urlError || urlErrorCode) {
-        if (active) {
-          setCallbackError(
-            recovery
-              ? 'This password recovery link is invalid or has expired. Please request a new reset email.'
-              : 'This verification link is invalid or has expired. Please request a new confirmation email.'
-          );
-        }
-        return;
-      }
-
       try {
-        const code = searchParams.get('code');
-        const tokenHash = searchParams.get('token_hash');
-
-        if (code) {
-          const { error } = await supabase.auth.exchangeCodeForSession(code);
-          if (error) throw error;
-        } else if (tokenHash && ALLOWED_OTP_TYPES.has(typeParam)) {
-          const { error } = await supabase.auth.verifyOtp({
-            token_hash: tokenHash,
-            type: typeParam,
-          });
-          if (error) throw error;
-        } else {
-          // Wait briefly for detectSessionInUrl to parse any hash tokens
-          const { data, error } = await supabase.auth.getSession();
-          if (error) throw error;
-          if (!data?.session) {
-            throw new Error('No active verification session was found for this link.');
-          }
-        }
-
+        const result = await redeemAuthCallback({ search: rawSearch, hash: rawHash });
         if (!active) return;
 
-        if (recovery) {
+        if (result.isRecovery) {
+          setIsRecoveryFlow(true);
+          markRecoverySessionVerified(result.user?.id || result.session?.user?.id);
           navigate('/reset-password', { replace: true });
           return;
         }
 
-        const safeDestination = sanitizeRedirectPath(nextParam, '/account');
+        const safeDestination = sanitizeRedirectPath(result.nextParam, '/account');
         navigate(safeDestination, { replace: true });
-      } catch {
+      } catch (err) {
         if (!active) return;
+        const recovery = Boolean(err?.isRecovery);
+        setIsRecoveryFlow(recovery);
         setCallbackError(
           recovery
-            ? 'This password recovery link is invalid or has expired. Please request a new reset email.'
-            : 'We could not complete your verification link. It may have expired or already been used.'
+            ? 'This password recovery link is invalid, already used, or has expired. Please request a new reset email.'
+            : 'We could not verify this confirmation link. It may be invalid, expired, or already used.'
         );
       }
     };
@@ -96,7 +68,7 @@ export function AuthCallbackPage() {
     return () => {
       active = false;
     };
-  }, [location.hash, navigate, searchParams]);
+  }, [location.hash, location.search, markRecoverySessionVerified, navigate]);
 
   return (
     <AuthLayout
@@ -137,9 +109,7 @@ export function AuthCallbackPage() {
       ) : (
         <div className="flex flex-col items-center gap-3 py-8 text-center" role="status">
           <Loader2 className="h-6 w-6 animate-spin text-brand" aria-hidden="true" />
-          <p className="text-sm font-medium text-ink-secondary">
-            Verifying your link securely...
-          </p>
+          <p className="text-sm font-medium text-ink-secondary">Verifying your link securely...</p>
         </div>
       )}
     </AuthLayout>

@@ -7,12 +7,21 @@ const AUTH_LOOP_PATHS = new Set([
   '/auth/callback',
 ]);
 
+const ALLOWED_CALLBACK_FLOWS = new Set(['signup', 'recovery']);
+
 /**
- * Validates and normalizes an internal redirect target to prevent open redirects.
+ * Validates and normalizes an UNTRUSTED post-authentication navigation target
+ * to prevent open redirects and authentication redirect loops.
+ *
  * Rejects protocol-relative URLs (//evil.com), absolute URLs (https://evil.com),
- * backslash bypasses (/\evil.com), control characters, and auth redirect loops.
+ * backslash bypasses (/\evil.com), control characters, and auth loop routes
+ * (/login, /register, /forgot-password, /auth/callback).
  */
-export const sanitizeRedirectPath = (rawPath, fallback = '/account', { allowResetPassword = false } = {}) => {
+export const sanitizeRedirectPath = (
+  rawPath,
+  fallback = '/account',
+  { allowResetPassword = false } = {}
+) => {
   if (typeof rawPath !== 'string') {
     return fallback;
   }
@@ -23,11 +32,7 @@ export const sanitizeRedirectPath = (rawPath, fallback = '/account', { allowRese
   }
 
   // Reject protocol-relative, backslash, or control-char payloads
-  if (
-    trimmed.startsWith('//') ||
-    trimmed.includes('\\') ||
-    /[\r\n\t\0]/.test(trimmed)
-  ) {
+  if (trimmed.startsWith('//') || trimmed.includes('\\') || /[\r\n\t\0]/.test(trimmed)) {
     return fallback;
   }
 
@@ -52,17 +57,34 @@ export const sanitizeRedirectPath = (rawPath, fallback = '/account', { allowRese
 };
 
 /**
- * Constructs a trusted same-origin callback URL for Supabase email links
- * (confirmation and password recovery) strictly from window.location.origin.
+ * Constructs a trusted same-origin authentication callback URL strictly on the
+ * approved `/auth/callback` route. Separate from `sanitizeRedirectPath()` so
+ * recovery parameters (`type=recovery&next=/reset-password`) are preserved
+ * without weakening post-auth redirect loop protection.
+ *
+ * Never accepts arbitrary user-provided origins or non-callback paths.
  */
-export const getTrustedAuthRedirectUrl = (relativePath = '/auth/callback') => {
-  const safePath = sanitizeRedirectPath(relativePath, '/auth/callback', {
-    allowResetPassword: true,
-  });
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}${safePath}`;
+export const buildAuthCallbackUrl = ({ flow = 'signup', next = null } = {}) => {
+  const safeFlow = ALLOWED_CALLBACK_FLOWS.has(flow) ? flow : 'signup';
+  const params = new URLSearchParams();
+  params.set('type', safeFlow);
+
+  if (safeFlow === 'recovery') {
+    const safeNext = sanitizeRedirectPath(next || '/reset-password', '/reset-password', {
+      allowResetPassword: true,
+    });
+    params.set('next', safeNext);
+  } else if (next) {
+    const safeNext = sanitizeRedirectPath(next, '/account', { allowResetPassword: false });
+    params.set('next', safeNext);
   }
-  return safePath;
+
+  const relativeCallback = `/auth/callback?${params.toString()}`;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${relativeCallback}`;
+  }
+
+  return relativeCallback;
 };
 
 export const validateFullName = (value) => {
@@ -96,9 +118,21 @@ export const evaluatePassword = (password = '') => {
   };
 };
 
+export const isDuplicateSignupError = (error) => {
+  if (!error) return false;
+  const code = String(error.code || error.error_code || '').toLowerCase();
+  const message = String(error.message || '').toLowerCase();
+  return (
+    code === 'user_already_exists' ||
+    code === 'email_exists' ||
+    message.includes('already registered') ||
+    message.includes('already been registered')
+  );
+};
+
 /**
  * Translates Supabase Auth errors into safe, user-friendly messages without
- * leaking tokens, internal URLs, or unnecessary account details.
+ * leaking tokens, internal URLs, or account existence details.
  */
 export const mapAuthError = (error, context = 'generic') => {
   if (!error) return 'An unexpected authentication error occurred. Please try again.';
@@ -125,11 +159,11 @@ export const mapAuthError = (error, context = 'generic') => {
   }
 
   if (context === 'register') {
-    if (message.includes('already registered') || code === 'user_already_exists') {
-      return 'An account with this email already exists. Try signing in or resetting your password.';
-    }
     if (message.includes('password') && message.includes('weak')) {
       return 'Please choose a stronger password that meets all listed requirements.';
+    }
+    if (message.includes('invalid') && message.includes('email')) {
+      return 'Enter a valid email address.';
     }
   }
 

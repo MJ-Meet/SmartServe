@@ -18,21 +18,61 @@ import {
   updateAccountPassword,
 } from '../services/authService';
 
-const AuthContext = createContext(null);
+export const AuthContext = createContext(null);
+
+// Stores ONLY the verified recovery user's UUID (never any JWT/token) so
+// refreshing /reset-password preserves verified recovery state while preventing
+// normal authenticated sessions or forged query params from entering recovery.
+export const RECOVERY_UID_STORAGE_KEY = 'smartserve_verified_recovery_uid';
+
+const readStoredRecoveryUid = () => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    return window.sessionStorage.getItem(RECOVERY_UID_STORAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+};
+
+const writeStoredRecoveryUid = (uid) => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (uid) {
+      window.sessionStorage.setItem(RECOVERY_UID_STORAGE_KEY, uid);
+    } else {
+      window.sessionStorage.removeItem(RECOVERY_UID_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability (e.g., private browsing / SSR)
+  }
+};
 
 /**
  * Centralized authentication provider backed by the single shared Supabase client.
  *
  * Guarantees:
- * - Single onAuthStateChange subscription with proper cleanup on unmount
- * - Zero manual token storage or token logging
- * - No authenticated content flash while initialized === false
- * - Authoritative SmartServe profile/membership classification via GET /api/me
+ * - Single onAuthStateChange subscription + cross-tab storage synchronization
+ * - Immediate synchronous identity & tenant cleanup on User A -> User B or sign-out
+ * - Monotonic request generation & expected userId binding prevent stale /api/me overwrites
+ * - Initial getSession() hydration never overrides newer onAuthStateChange events
+ * - Explicit verified recovery lifecycle (cannot be forged via URL query params;
+ *   not prematurely terminated by ordinary USER_UPDATED events)
+ * - Honest sign-out lifecycle (success notice emitted ONLY after signOut resolves)
  */
-export function AuthProvider({ children, onSignedOut }) {
+export function AuthProvider({
+  children,
+  onIdentityChange,
+  onSignedOut,
+  supabaseClientOverride = null,
+  fetchAccountIdentityOverride = null,
+}) {
+  const activeClient = supabaseClientOverride || supabase;
+  const configured = Boolean(supabaseClientOverride || isSupabaseConfigured);
+  const fetchIdentityFn = fetchAccountIdentityOverride || fetchAccountIdentity;
+
   const [session, setSession] = useState(null);
   const [user, setUser] = useState(null);
-  const [initialized, setInitialized] = useState(!isSupabaseConfigured);
+  const [initialized, setInitialized] = useState(!configured);
   const [loading, setLoading] = useState(false);
   const [isRecoverySession, setIsRecoverySession] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
@@ -41,124 +81,254 @@ export function AuthProvider({ children, onSignedOut }) {
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountError, setAccountError] = useState(null);
 
+  const onIdentityChangeRef = useRef(onIdentityChange);
+  onIdentityChangeRef.current = onIdentityChange;
+
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
 
+  const fetchIdentityRef = useRef(fetchIdentityFn);
+  fetchIdentityRef.current = fetchIdentityFn;
+
+  const activeUserIdRef = useRef(null);
+  const authEventSeqRef = useRef(0);
+  const accountRequestGenRef = useRef(0);
   const accountAbortRef = useRef(null);
 
-  const refreshAccount = useCallback(async () => {
+  const invalidatePendingAccountRequests = useCallback(() => {
+    accountRequestGenRef.current += 1;
     if (accountAbortRef.current) {
       accountAbortRef.current.abort();
-    }
-
-    const controller = new AbortController();
-    accountAbortRef.current = controller;
-    setAccountLoading(true);
-    setAccountError(null);
-
-    try {
-      const identity = await fetchAccountIdentity(controller.signal);
-      if (!controller.signal.aborted) {
-        setAccount(identity);
-      }
-      return identity;
-    } catch (err) {
-      if (!controller.signal.aborted && err.name !== 'CanceledError' && err.name !== 'AbortError') {
-        setAccount(null);
-        setAccountError(err.message || 'Unable to verify SmartServe account status.');
-      }
-      return null;
-    } finally {
-      if (!controller.signal.aborted) {
-        setAccountLoading(false);
-      }
+      accountAbortRef.current = null;
     }
   }, []);
 
+  const notifyTenantReset = useCallback(() => {
+    if (typeof onIdentityChangeRef.current === 'function') {
+      onIdentityChangeRef.current();
+    } else if (typeof onSignedOutRef.current === 'function') {
+      onSignedOutRef.current();
+    }
+  }, []);
+
+  const refreshAccount = useCallback(
+    async (explicitUserId = null) => {
+      const targetUserId = explicitUserId || activeUserIdRef.current;
+      if (!targetUserId) {
+        invalidatePendingAccountRequests();
+        setAccount(null);
+        setAccountError(null);
+        setAccountLoading(false);
+        return null;
+      }
+
+      invalidatePendingAccountRequests();
+      const requestGen = accountRequestGenRef.current;
+      const controller = new AbortController();
+      accountAbortRef.current = controller;
+
+      setAccountLoading(true);
+      setAccountError(null);
+
+      try {
+        const identity = await fetchIdentityRef.current(controller.signal);
+        const isCurrentRequest =
+          requestGen === accountRequestGenRef.current &&
+          activeUserIdRef.current === targetUserId &&
+          !controller.signal.aborted;
+
+        if (!isCurrentRequest) {
+          return null;
+        }
+
+        // Reject any response whose authUser.id does not match the active identity
+        if (identity?.authUser?.id && identity.authUser.id !== targetUserId) {
+          setAccount(null);
+          setAccountError('Authenticated account identity mismatch detected. Please refresh.');
+          return null;
+        }
+
+        setAccount(identity);
+        return identity;
+      } catch (err) {
+        const isCurrentRequest =
+          requestGen === accountRequestGenRef.current &&
+          activeUserIdRef.current === targetUserId &&
+          !controller.signal.aborted;
+
+        if (isCurrentRequest && err?.name !== 'CanceledError' && err?.name !== 'AbortError') {
+          setAccount(null);
+          setAccountError(err?.message || 'Unable to verify SmartServe account status.');
+        }
+        return null;
+      } finally {
+        if (
+          requestGen === accountRequestGenRef.current &&
+          activeUserIdRef.current === targetUserId &&
+          !controller.signal.aborted
+        ) {
+          setAccountLoading(false);
+        }
+      }
+    },
+    [invalidatePendingAccountRequests]
+  );
+
+  const applySessionTransition = useCallback(
+    (event, nextSession) => {
+      const nextUser = nextSession?.user ?? null;
+      const nextUserId = nextUser?.id ?? null;
+      const prevUserId = activeUserIdRef.current;
+      const identityChanged = nextUserId !== prevUserId;
+
+      activeUserIdRef.current = nextUserId;
+      setSession(nextSession ?? null);
+      setUser(nextUser);
+
+      if (event === 'PASSWORD_RECOVERY' && nextUserId) {
+        writeStoredRecoveryUid(nextUserId);
+        setIsRecoverySession(true);
+      } else if (event === 'SIGNED_OUT' || !nextUserId) {
+        writeStoredRecoveryUid(null);
+        setIsRecoverySession(false);
+      } else {
+        const storedRecoveryUid = readStoredRecoveryUid();
+        if (storedRecoveryUid && storedRecoveryUid === nextUserId) {
+          setIsRecoverySession(true);
+        } else if (identityChanged) {
+          writeStoredRecoveryUid(null);
+          setIsRecoverySession(false);
+        }
+      }
+
+      if (identityChanged) {
+        // Immediately purge previous user's profile, memberships & active restaurant
+        invalidatePendingAccountRequests();
+        setAccount(null);
+        setAccountError(null);
+        setAccountLoading(Boolean(nextUserId));
+        notifyTenantReset();
+      }
+      // Note: routine TOKEN_REFRESHED / USER_UPDATED for the SAME userId intentionally
+      // preserves valid account, memberships, activeRestaurant, and unfinished recovery state.
+
+      setInitialized(true);
+    },
+    [invalidatePendingAccountRequests, notifyTenantReset]
+  );
+
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
+    if (!configured || !activeClient) {
       setInitialized(true);
       return undefined;
     }
 
     let mounted = true;
+    const seqBeforeHydrate = authEventSeqRef.current;
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+    } = activeClient.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
-
-      setSession(nextSession ?? null);
-      setUser(nextSession?.user ?? null);
-
-      if (event === 'PASSWORD_RECOVERY') {
-        setIsRecoverySession(true);
-      } else if (event === 'SIGNED_OUT') {
-        setIsRecoverySession(false);
-        setAccount(null);
-        setAccountError(null);
-        setAccountLoading(false);
-        if (typeof onSignedOutRef.current === 'function') {
-          onSignedOutRef.current();
-        }
-      } else if (event === 'USER_UPDATED') {
-        setIsRecoverySession(false);
-      }
-
-      setInitialized(true);
+      authEventSeqRef.current += 1;
+      applySessionTransition(event, nextSession);
     });
 
-    // Hydrate initial session once in case INITIAL_SESSION has not fired yet
-    supabase.auth
+    activeClient.auth
       .getSession()
       .then(({ data }) => {
         if (!mounted) return;
-        setSession(data?.session ?? null);
-        setUser(data?.session?.user ?? null);
-        setInitialized(true);
+        // Never let an older initial getSession() overwrite a newer auth event
+        if (authEventSeqRef.current !== seqBeforeHydrate) return;
+        applySessionTransition('INITIAL_SESSION', data?.session ?? null);
       })
       .catch(() => {
         if (!mounted) return;
-        setInitialized(true);
+        if (authEventSeqRef.current === seqBeforeHydrate) {
+          setInitialized(true);
+        }
       });
+
+    // Cross-tab synchronization: when another tab signs out or switches accounts,
+    // reconcile immediately with Supabase Auth storage.
+    const handleStorageEvent = (e) => {
+      if (!mounted) return;
+      if (e.key && !e.key.includes('auth-token') && e.key !== RECOVERY_UID_STORAGE_KEY) {
+        return;
+      }
+      activeClient.auth
+        .getSession()
+        .then(({ data }) => {
+          if (!mounted) return;
+          authEventSeqRef.current += 1;
+          applySessionTransition(data?.session ? 'STORAGE_SYNC' : 'SIGNED_OUT', data?.session ?? null);
+        })
+        .catch(() => {});
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('storage', handleStorageEvent);
+    }
 
     return () => {
       mounted = false;
-      if (accountAbortRef.current) {
-        accountAbortRef.current.abort();
-      }
+      invalidatePendingAccountRequests();
       subscription.unsubscribe();
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('storage', handleStorageEvent);
+      }
     };
-  }, []);
+  }, [activeClient, configured, applySessionTransition, invalidatePendingAccountRequests]);
 
-  // Resolve authoritative server-side profile & membership status whenever
-  // the authenticated user ID changes (not on every token refresh).
+  // Trigger authoritative GET /api/me verification whenever authenticated userId changes
+  // (skipped during active password recovery flow so recovery stays isolated).
   const userId = user?.id || null;
   useEffect(() => {
     if (!initialized) return;
 
     if (!userId) {
-      if (accountAbortRef.current) {
-        accountAbortRef.current.abort();
-      }
+      invalidatePendingAccountRequests();
       setAccount(null);
       setAccountError(null);
       setAccountLoading(false);
       return;
     }
 
-    refreshAccount();
-  }, [initialized, userId, refreshAccount]);
-
-  const signIn = useCallback(async ({ email, password }) => {
-    setAuthNotice('');
-    setLoading(true);
-    try {
-      return await signInWithPassword({ email, password });
-    } finally {
-      setLoading(false);
+    if (isRecoverySession) {
+      invalidatePendingAccountRequests();
+      setAccount(null);
+      setAccountError(null);
+      setAccountLoading(false);
+      return;
     }
+
+    refreshAccount(userId);
+  }, [initialized, userId, isRecoverySession, refreshAccount, invalidatePendingAccountRequests]);
+
+  const markRecoverySessionVerified = useCallback((verifiedUserId) => {
+    if (!verifiedUserId) return;
+    writeStoredRecoveryUid(verifiedUserId);
+    setIsRecoverySession(true);
   }, []);
+
+  const clearAuthNotice = useCallback(() => {
+    setAuthNotice('');
+  }, []);
+
+  const signIn = useCallback(
+    async ({ email, password }) => {
+      setAuthNotice('');
+      setLoading(true);
+      try {
+        writeStoredRecoveryUid(null);
+        setIsRecoverySession(false);
+        return await signInWithPassword({ email, password });
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
 
   const signUp = useCallback(async ({ fullName, email, password }) => {
     setAuthNotice('');
@@ -173,51 +343,85 @@ export function AuthProvider({ children, onSignedOut }) {
   const signOut = useCallback(async () => {
     setLoading(true);
     try {
-      setAuthNotice('You have been signed out safely.');
-      await signOutSession();
+      // Complete sign-out FIRST; emit success notice and purge local state ONLY on success.
+      await signOutSession(activeClient);
+      authEventSeqRef.current += 1;
+      activeUserIdRef.current = null;
+      invalidatePendingAccountRequests();
+      writeStoredRecoveryUid(null);
       setIsRecoverySession(false);
+      setSession(null);
+      setUser(null);
       setAccount(null);
       setAccountError(null);
-      if (typeof onSignedOutRef.current === 'function') {
-        onSignedOutRef.current();
-      }
+      setAccountLoading(false);
+      notifyTenantReset();
+      setAuthNotice('You have been signed out safely.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeClient, invalidatePendingAccountRequests, notifyTenantReset]);
 
-  const clearAuthNotice = useCallback(() => {
-    setAuthNotice('');
-  }, []);
-
-  const requestPasswordReset = useCallback(async (email) => {
+  const abandonRecovery = useCallback(async () => {
     setLoading(true);
     try {
-      await requestPasswordResetEmail(email);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const updatePassword = useCallback(async (newPassword) => {
-    setLoading(true);
-    try {
-      const result = await updateAccountPassword(newPassword);
+      await signOutSession(activeClient);
+      authEventSeqRef.current += 1;
+      activeUserIdRef.current = null;
+      invalidatePendingAccountRequests();
+      writeStoredRecoveryUid(null);
       setIsRecoverySession(false);
-      return result;
+      setSession(null);
+      setUser(null);
+      setAccount(null);
+      setAccountError(null);
+      setAccountLoading(false);
+      notifyTenantReset();
+      setAuthNotice('Password recovery canceled. You have been signed out safely.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeClient, invalidatePendingAccountRequests, notifyTenantReset]);
 
-  const resendVerification = useCallback(async (email) => {
-    setLoading(true);
-    try {
-      await resendEmailVerification(email);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const requestPasswordReset = useCallback(
+    async (email) => {
+      setLoading(true);
+      try {
+        await requestPasswordResetEmail(email, activeClient);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeClient]
+  );
+
+  const updatePassword = useCallback(
+    async (newPassword) => {
+      setLoading(true);
+      try {
+        const result = await updateAccountPassword(newPassword, activeClient);
+        // Clear verified recovery state ONLY after password update succeeds
+        writeStoredRecoveryUid(null);
+        setIsRecoverySession(false);
+        return result;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeClient]
+  );
+
+  const resendVerification = useCallback(
+    async (email) => {
+      setLoading(true);
+      try {
+        await resendEmailVerification(email, activeClient);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeClient]
+  );
 
   const value = useMemo(
     () => ({
@@ -227,7 +431,7 @@ export function AuthProvider({ children, onSignedOut }) {
       loading,
       isAuthenticated: Boolean(user && session),
       isRecoverySession,
-      supabaseConfigured: isSupabaseConfigured,
+      supabaseConfigured: configured,
       account,
       accountStatus: account?.accountStatus || null,
       profile: account?.profile || null,
@@ -236,6 +440,8 @@ export function AuthProvider({ children, onSignedOut }) {
       accountError,
       authNotice,
       clearAuthNotice,
+      markRecoverySessionVerified,
+      abandonRecovery,
       signIn,
       signUp,
       signOut,
@@ -250,11 +456,14 @@ export function AuthProvider({ children, onSignedOut }) {
       initialized,
       loading,
       isRecoverySession,
+      configured,
       account,
       accountLoading,
       accountError,
       authNotice,
       clearAuthNotice,
+      markRecoverySessionVerified,
+      abandonRecovery,
       signIn,
       signUp,
       signOut,

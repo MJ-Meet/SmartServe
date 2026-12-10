@@ -103,9 +103,9 @@ export function VerifyEmailPage() {
             <div className="min-w-0 text-sm leading-relaxed text-ink-secondary">
               <p className="font-semibold text-ink">Verification link required</p>
               <p className="mt-1">
-                Open the confirmation email{email ? ` sent to ${email}` : ''} and select the link to
-                activate your account. Check your spam or promotions folder if it does not arrive
-                within a minute.
+                If this address can be registered{email ? ` (${email})` : ''}, we have sent a
+                confirmation email. Open the link in your inbox to activate your account, or sign in
+                if you already have a confirmed account.
               </p>
             </div>
           </div>

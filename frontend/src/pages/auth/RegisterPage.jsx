@@ -66,13 +66,6 @@ export function RegisterPage() {
       const normalizedEmail = email.trim().toLowerCase();
       const result = await signUp({ fullName, email: normalizedEmail, password });
 
-      if (result.isDuplicateObfuscated) {
-        setFormError(
-          'An account with this email may already exist. Try signing in or requesting a password reset.'
-        );
-        return;
-      }
-
       if (result.needsEmailConfirmation) {
         navigate('/verify-email', {
           replace: true,
@@ -81,7 +74,7 @@ export function RegisterPage() {
         return;
       }
 
-      // Immediate session (e.g., local environments with auto-confirm enabled)
+      // Immediate session (e.g., local environments with email confirmation disabled)
       navigate('/account', { replace: true });
     } catch (err) {
       setFormError(mapAuthError(err, 'register'));
@@ -206,8 +199,12 @@ export function RegisterPage() {
               className="mt-0.5 h-4 w-4 shrink-0 rounded border-line-strong text-brand accent-brand"
             />
             <span>
-              I agree to the SmartServe <strong className="font-semibold text-ink">Terms of Service</strong>{' '}
-              and acknowledge the <strong className="font-semibold text-ink">Privacy Policy</strong>.
+              I acknowledge the provisional SmartServe{' '}
+              <strong className="font-semibold text-ink">Terms of Service</strong> and{' '}
+              <strong className="font-semibold text-ink">Privacy Policy</strong>{' '}
+              <span className="text-ink-secondary">
+                (development placeholder — published legal policies required before public launch).
+              </span>
             </span>
           </label>
           {fieldErrors.terms && (

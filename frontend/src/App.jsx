@@ -16,11 +16,11 @@ import { AuthCallbackPage } from './pages/auth/AuthCallbackPage';
 
 function AuthWithTenantCleanup({ children }) {
   const { setActiveRestaurant } = useAppContext();
-  const handleSignedOut = useCallback(() => {
+  const handleIdentityChange = useCallback(() => {
     setActiveRestaurant(null);
   }, [setActiveRestaurant]);
 
-  return <AuthProvider onSignedOut={handleSignedOut}>{children}</AuthProvider>;
+  return <AuthProvider onIdentityChange={handleIdentityChange}>{children}</AuthProvider>;
 }
 
 export default function App() {

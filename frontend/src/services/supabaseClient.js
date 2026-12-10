@@ -7,14 +7,20 @@ export const isSupabaseConfigured = Boolean(supabaseUrl && supabasePublishableKe
 
 /**
  * Browser Supabase Auth client initialized strictly with the public publishable key.
+ *
+ * Uses PKCE with `detectSessionInUrl: false` so `/auth/callback` performs a single,
+ * explicit, React-StrictMode-deduplicated token/code redemption with zero races
+ * against automatic SDK URL parsing.
+ *
  * Never place a Supabase secret key in frontend code or VITE_* environment variables.
  */
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabasePublishableKey, {
       auth: {
+        flowType: 'pkce',
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        detectSessionInUrl: false,
       },
     })
   : null;
