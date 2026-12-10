@@ -95,4 +95,17 @@ This document describes SmartServe's multi-restaurant architecture built on **Re
 
 1. Requests pass through `cors(corsOptions)` → JSON/URL-encoded parsers → `requestLogger` → matched route middleware.
 2. `GET /api/health` performs a publishable-key reachability check against `${SUPABASE_URL}/auth/v1/health`, clearly separating API reachability (`apiStatus`) from PostgreSQL schema readiness (`schemaReady: null`, `schemaStatus: 'not_checked'`).
-3. `errorHandler.js` normalizes Express `AppError` instances, deterministic PostgreSQL SQLSTATE codes (`23505`, `23503`, `23502`, `23514`, `22023`, `22P02`, `42501`, `40P01`, `PGRST116`), cataloged `P0001` `HINT` domain codes, and a safe generic `400 DATABASE_RULE_VIOLATION` fallback without leaking raw SQL or secrets.
+3. `errorHandler.js` normalizes Express `AppError` instances, deterministic PostgreSQL SQLSTATE codes (`23505`, `23503`, `23502`, `23514`, `22023`, `22P02`, `42501`, `40P01`, `40001`, `PGRST116`), cataloged `P0001` `HINT` domain codes, and a safe generic `400 DATABASE_RULE_VIOLATION` fallback without leaking raw SQL or secrets.
+
+---
+
+## 6. Verification & Deferred Security Boundaries (End of Phase 1)
+
+- **Hosted Database Verified:** Applied `20261209095000_init_core_schema.sql` to linked project `amwjxkvvnraoynzkyfta` (PostgreSQL `17.12`); read-only 10-query audit (`supabase/verification/001_post_migration_audit.sql`) confirmed 0 FAIL rows across 15 functions, 8 triggers, 7 RLS policies, 31 column grants, 8 constraints, and 2 partial indexes.
+- **Real Local Integration Verified:** Isolated local PostgreSQL 17 + GoTrue + PostgREST suites (`supabase/tests/`, `backend/tests/integration/`, `frontend/tests/integration/`) verified real JWT sessions, refresh rotation, full `requireAuth → requireActiveProfile → requireRestaurantRole → PostgreSQL RLS` chain, inactive-restaurant gating, multi-isolation concurrency (`READ COMMITTED`, `REPEATABLE READ`, `SERIALIZABLE`), transactional rollback, Socket.IO handshake room isolation, and Axios Bearer/tenant header switching & cross-origin stripping.
+- **Mocked Unit Suites:** Offline regression suites (`backend/tests/*.test.js`, `frontend/tests/*.test.js`) verify middleware edge cases, error sanitization, CORS, health states, and UI SSR rendering without requiring Docker or network access.
+- **Deferred Security Requirements:**
+  1. Database-layer onboarding abuse/quota controls inside `onboard_restaurant_owner()` (Phase 2.2, via new forward migration).
+  2. Atomic staff invitation acceptance RPC (`accept_restaurant_invitation()`) for provisioning `public.profiles` without creating a restaurant (Phase 2.3, via new forward migration).
+  3. Socket.IO post-handshake token expiry, logout, membership revocation, profile deactivation, and role reconciliation (mandatory before private operational events in Phases 8–10; see `docs/security.md`).
+  4. Express-gated guest QR tokens, session tokens, server-side pricing, and rate limiting (Phases 6–7).

@@ -22,42 +22,42 @@ const SAMPLE_TICKETS = [
 
 export function PlatformPreview() {
   return (
-    <div className="relative mx-auto max-w-xl">
+    <div className="relative mx-auto w-full max-w-xl">
       <div className="surface-card overflow-hidden shadow-elevated">
         {/* Top bar */}
-        <div className="flex items-center justify-between border-b border-line bg-canvas-subtle/70 px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-ink text-canvas">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-canvas-subtle/70 px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-ink text-canvas">
               <UtensilsCrossed className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <div>
-              <p className="text-xs font-semibold text-ink">Atelier Roasters · Flagship</p>
-              <p className="font-mono text-[11px] text-ink-muted">tenant: atelier-flagship</p>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-ink">Atelier Roasters · Flagship</p>
+              <p className="truncate font-mono text-[11px] text-ink-muted">tenant: atelier-flagship</p>
             </div>
           </div>
           <Badge tone="neutral">Architecture Preview</Badge>
         </div>
 
-        <div className="space-y-4 p-5">
+        <div className="space-y-4 p-4 sm:p-5">
           {/* Top operational metrics strip */}
-          <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-xl border border-line bg-canvas p-3">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            <div className="min-w-0 rounded-xl border border-line bg-canvas p-2.5 sm:p-3">
               <p className="text-[11px] font-medium text-ink-muted">Active Tables</p>
-              <p className="mt-1 font-mono text-lg font-semibold text-ink">14 / 22</p>
+              <p className="mt-1 font-mono text-base font-semibold text-ink sm:text-lg">14 / 22</p>
             </div>
-            <div className="rounded-xl border border-line bg-canvas p-3">
+            <div className="min-w-0 rounded-xl border border-line bg-canvas p-2.5 sm:p-3">
               <p className="text-[11px] font-medium text-ink-muted">Kitchen Queue</p>
-              <p className="mt-1 font-mono text-lg font-semibold text-brand">06</p>
+              <p className="mt-1 font-mono text-base font-semibold text-brand sm:text-lg">06</p>
             </div>
-            <div className="rounded-xl border border-line bg-canvas p-3">
+            <div className="min-w-0 rounded-xl border border-line bg-canvas p-2.5 sm:p-3">
               <p className="text-[11px] font-medium text-ink-muted">Avg Prep Time</p>
-              <p className="mt-1 font-mono text-lg font-semibold text-sage">7.5m</p>
+              <p className="mt-1 font-mono text-base font-semibold text-sage sm:text-lg">7.5m</p>
             </div>
           </div>
 
           {/* Live Kitchen Stream Preview */}
           <div className="rounded-xl border border-line bg-canvas-surface">
-            <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-ink">
                 <ChefHat className="h-4 w-4 text-brand" aria-hidden="true" />
                 <span>Kitchen Display Stream</span>

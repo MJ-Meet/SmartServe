@@ -2,7 +2,7 @@
 
 SmartServe is a multi-restaurant SaaS platform for cafés and restaurants that connects **Customers**, **Owners**, **Kitchen Staff**, and **Waiters** around table-level QR ordering and real-time floor operations.
 
-> **Current Milestone:** Phase 2.1 (Migration 001 — Stage 1 Repository Implementation) — Supabase PostgreSQL core schema (`auth.users`, `public.profiles`, `public.restaurants`, `public.restaurant_members`) with RLS, Express JWT + RBAC middleware, Socket.IO handshake authentication, and React Supabase client plumbing.
+> **Current Milestone:** **Phase 1 Complete** — Infrastructure Foundation, hardened Supabase PostgreSQL Migration `001` (`auth.users`, `public.profiles`, `public.restaurants`, `public.restaurant_members`, RLS, triggers, RPCs) applied & audited on hosted dev (`amwjxkvvnraoynzkyfta`), Express JWT + RBAC middleware, Socket.IO handshake auth, React Supabase/Axios plumbing, permanent mocked & local-Supabase integration suites. Ready for **Phase 2 (Authentication, Restaurant Onboarding & Staff Identity)**.
 
 ---
 
@@ -21,10 +21,12 @@ SmartServe is a multi-restaurant SaaS platform for cafés and restaurants that c
 ```text
 SmartServe/
 ├── supabase/
+│   ├── config.jsonc                              # Pinned Supabase CLI 3.5.0 local stack config (PostgreSQL 17)
 │   ├── migrations/
-│   │   └── 20261209095000_init_core_schema.sql  # Core tables, triggers, RPCs, privileges, RLS & pre-commit assertions
-│   └── verification/
-│       └── 001_post_migration_audit.sql  # Standalone exact-signature ownership, search_path & ACL audit queries
+│   │   └── 20261209095000_init_core_schema.sql   # Applied Migration 001: tables, triggers, RPCs, grants, RLS & assertions
+│   ├── verification/
+│   │   └── 001_post_migration_audit.sql          # 10-query read-only exact-signature, privilege, trigger & constraint audit
+│   └── tests/                                    # Isolated local PG 17 security/RLS & multi-isolation concurrency suites
 ├── backend/
 │   ├── src/
 │   │   ├── config/          # Environment loading, stateless Supabase clients, CORS policy
@@ -138,19 +140,57 @@ npm run dev:frontend
 
 ---
 
+### 5. Running Tests
+
+```bash
+# Offline mocked unit/regression tests (safe to run without Supabase)
+npm --prefix backend test
+npm --prefix frontend test
+
+# Real local Supabase integration tests (requires isolated local Supabase PG 17 stack;
+# strictly refuses hosted URLs)
+# Set LOCAL_SUPABASE_URL, LOCAL_SUPABASE_PUBLISHABLE_KEY, and LOCAL_DATABASE_URL first
+npm --prefix backend run test:integration
+npm --prefix frontend run test:integration
+```
+
+---
+
 ## Documentation
 
 - [System Architecture](docs/architecture.md)
 - [Database Schema Design](docs/database-schema.md)
 - [API Documentation](docs/api-documentation.md)
+- [Security Architecture & Real-Time Requirements](docs/security.md)
 
 ---
 
-## Roadmap
+## Verification & Implementation Status (End of Phase 1)
 
-- **Phase 1 (Complete):** Monorepo structure, Express + Socket.IO foundation, Vite + React + Tailwind landing UI, health endpoint, and architecture docs.
-- **Phase 2.1 (Migration 001):** Supabase PostgreSQL migration (`restaurants`, `profiles`, `restaurant_members`, RLS, triggers, onboarding/self-offboarding RPCs) and Express/React Supabase integration.
-- **Phase 2.2:** React Supabase Auth UI (login, signup, onboarding) and Express onboarding/staff management endpoints.
-- **Phase 3:** Tables, QR tokens, menu management, and Express-gated guest QR browsing/ordering.
-- **Phase 4:** Real-time Kitchen Display System (KDS) and Waiter table assistance console via Socket.IO.
-- **Phase 5:** Consolidated session bills, inventory tracking, and owner operational analytics.
+| Layer / Scope | Verification Mode | Current Status |
+| --- | --- | --- |
+| **Migration 001 DDL, Grants, RLS, Triggers, Constraints** | Hosted read-only audit (`amwjxkvvnraoynzkyfta`, 10 queries, 0 FAIL) + local PG 17 `T1–T11`, `C1–C9` (3× runs), rollback test | **Implemented & Verified** |
+| **Express Auth, Active Profile, Role/Inactive-Venue Middleware & Error Handler** | Mocked (`backend/tests/*.test.js`, 12/12) + real local Supabase integration (`backend/tests/integration/`, 3/3) | **Implemented & Verified** |
+| **Socket.IO Handshake Auth & Role Room Isolation** | Mocked (`sockets.test.js`) + real local Supabase JWT integration (`I3`) | **Handshake Implemented & Verified** *(post-handshake revocation deferred to Phases 8–10)* |
+| **React Supabase Client, Axios Interceptors, Cross-Origin Guard & Health UI** | Mocked/SSR (`frontend/tests/*.test.js`, 3/3) + real local Supabase integration (`F1`) + live Chrome audit (Desktop `1440×900`, Tablet `768×1024`, Mobile `390×844`) + Vite build | **Implemented & Verified** |
+| **DB-Layer Onboarding Quotas, Staff Invitations & Auth/Onboarding UI** | Designed & documented in `docs/security.md` | **Deferred to Phase 2** |
+
+---
+
+## Roadmap (15-Phase SmartServe V2.0 Blueprint)
+
+1. **Phase 1 (Complete):** Monorepo foundation, Supabase PostgreSQL Migration `001`, RLS/triggers/RPCs, Express JWT + RBAC middleware, Socket.IO handshake auth, React Supabase/Axios plumbing, landing/health UI, local & hosted verification.
+2. **Phase 2 (Next):** Authentication (register, login, logout, email confirmation, password reset), atomic restaurant onboarding + DB-layer abuse/quota controls, workspace switching, and staff invitation & profile provisioning foundation.
+3. **Phase 3:** Restaurant profile, settings, tax/currency/timezone configuration, and multi-restaurant owner management.
+4. **Phase 4:** Menu categories, menu items, availability toggles, dietary tags, and pricing management.
+5. **Phase 5:** Restaurant tables, table status management, and signed QR code generation & printing.
+6. **Phase 6:** Guest QR landing, menu browsing, and Express-gated dining session validation.
+7. **Phase 7:** Guest cart, order placement, server-side pricing validation, and rate-limited order creation.
+8. **Phase 8:** Real-time Kitchen Display System (KDS) and preparation status transitions.
+9. **Phase 9:** Waiter floor console, table assistance requests, and service request workflows.
+10. **Phase 10:** Live customer order tracking and mandatory Socket.IO post-handshake token/revocation/role reconciliation.
+11. **Phase 11:** Consolidated dining-session billing, tax calculations, and receipt summaries.
+12. **Phase 12:** Inventory tracking, stock alerts, and menu-item linkage.
+13. **Phase 13:** Owner operational analytics, sales summaries, and item performance dashboards.
+14. **Phase 14:** End-to-end security hardening, load/performance testing, and accessibility QA.
+15. **Phase 15:** Production deployment, CI/CD migration pipelines, backups, and observability.

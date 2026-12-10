@@ -21,7 +21,7 @@ export function HeroSection() {
 
       <Container className="relative py-16 sm:py-20 lg:py-24">
         <div className="grid items-center gap-12 lg:grid-cols-12 lg:gap-10">
-          <div className="animate-fade-up lg:col-span-6">
+          <div className="min-w-0 animate-fade-up lg:col-span-6">
             <Badge tone="brand">
               <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
               Smart QR Restaurant Operating System
@@ -62,7 +62,7 @@ export function HeroSection() {
             </ul>
           </div>
 
-          <div className="lg:col-span-6">
+          <div className="min-w-0 lg:col-span-6">
             <PlatformPreview />
           </div>
         </div>

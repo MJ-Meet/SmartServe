@@ -41,7 +41,7 @@ export function Navbar() {
             </div>
           </Link>
 
-          <nav aria-label="Primary navigation" className="hidden items-center gap-1 md:flex">
+          <nav aria-label="Primary navigation" className="hidden items-center gap-1 lg:flex">
             {NAV_ITEMS.map((item) => (
               <a
                 key={item.label}
@@ -53,7 +53,7 @@ export function Navbar() {
             ))}
           </nav>
 
-          <div className="hidden items-center gap-3 md:flex">
+          <div className="hidden items-center gap-3 lg:flex">
             <a
               href="/#system-status"
               className="rounded-full border border-line bg-canvas-surface px-3 py-1.5 transition-colors hover:border-line-strong"
@@ -68,7 +68,7 @@ export function Navbar() {
 
           <button
             type="button"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-canvas-surface text-ink md:hidden"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-canvas-surface text-ink lg:hidden"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             aria-label="Toggle navigation menu"
             aria-expanded={mobileMenuOpen}
@@ -78,7 +78,7 @@ export function Navbar() {
         </div>
 
         {mobileMenuOpen && (
-          <div className="border-t border-line py-4 md:hidden">
+          <div className="border-t border-line py-4 lg:hidden">
             <nav className="flex flex-col gap-1" aria-label="Mobile navigation">
               {NAV_ITEMS.map((item) => (
                 <a
