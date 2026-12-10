@@ -1,0 +1,250 @@
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Building2,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  UserCheck,
+  UserPlus,
+} from 'lucide-react';
+import { Container } from '../components/common/Container';
+import { Button } from '../components/common/Button';
+import { Badge } from '../components/common/Badge';
+import { AuthAlert } from '../components/auth/AuthAlert';
+import { useAuth } from '../context/AuthContext';
+
+const ACCOUNT_STATUS_META = {
+  profile_missing: {
+    badgeTone: 'brand',
+    badgeLabel: 'Profile Pending Setup',
+    icon: UserPlus,
+    title: 'Your SmartServe login is active — profile setup comes next',
+    description:
+      'Your Supabase Auth account is verified, and you do not have a SmartServe application profile yet. Restaurant owner onboarding (Phase 2.2) or staff invitation acceptance (Phase 2.3) will provision your profile and workspace role atomically.',
+  },
+  profile_deactivated: {
+    badgeTone: 'danger',
+    badgeLabel: 'Profile Deactivated',
+    icon: ShieldAlert,
+    title: 'Your SmartServe profile is currently deactivated',
+    description:
+      'Your Supabase authentication session is valid, but your SmartServe application profile is inactive. Protected restaurant operations remain blocked until an administrator reactivates your account.',
+  },
+  active_no_restaurants: {
+    badgeTone: 'neutral',
+    badgeLabel: 'Active Profile · No Active Venue',
+    icon: UserCheck,
+    title: 'Your SmartServe profile is active with no current restaurant membership',
+    description:
+      'You are not currently assigned to an active restaurant workspace. In Phase 2.2 and 2.3, you will be able to onboard a new restaurant or accept a staff invitation.',
+  },
+  active_with_restaurants: {
+    badgeTone: 'success',
+    badgeLabel: 'Active Workspace Member',
+    icon: ShieldCheck,
+    title: 'Your SmartServe profile and restaurant memberships are verified',
+    description:
+      'Your identity and restaurant roles have been verified through Express and PostgreSQL Row Level Security. Full workspace switching and owner dashboards arrive in Phase 2.2.',
+  },
+};
+
+export function AccountPage() {
+  const {
+    user,
+    account,
+    accountStatus,
+    profile,
+    memberships,
+    accountLoading,
+    accountError,
+    refreshAccount,
+    signOut,
+  } = useAuth();
+  const navigate = useNavigate();
+  const [signingOut, setSigningOut] = useState(false);
+
+  const statusMeta = ACCOUNT_STATUS_META[accountStatus] || ACCOUNT_STATUS_META.profile_missing;
+  const StatusIcon = statusMeta.icon;
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await signOut();
+      navigate('/login', {
+        replace: true,
+        state: { message: 'You have been signed out safely.' },
+      });
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  return (
+    <section className="py-12 sm:py-16">
+      <Container>
+        <div className="mx-auto max-w-3xl space-y-6">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="font-mono text-xs uppercase tracking-[0.14em] text-brand-hover">
+                Authenticated Session · Phase 2.1
+              </p>
+              <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+                SmartServe Account
+              </h1>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => refreshAccount()}
+                disabled={accountLoading}
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${accountLoading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Refresh status</span>
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleSignOut}
+                disabled={signingOut}
+              >
+                {signingOut ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>Signing out...</span>
+                  </>
+                ) : (
+                  <>
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    <span>Sign out</span>
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+
+          {accountError && (
+            <AuthAlert tone="warning" title="Could not reach SmartServe API (/api/me)">
+              {accountError} Your Supabase Auth session is still active.
+            </AuthAlert>
+          )}
+
+          {/* Authenticated Identity Card */}
+          <div className="surface-card p-6 sm:p-7">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-5">
+              <div className="min-w-0">
+                <p className="text-xs font-medium uppercase tracking-wider text-ink-secondary">
+                  Verified Identity
+                </p>
+                <p className="mt-1 truncate text-lg font-semibold text-ink">
+                  {profile?.fullName || user?.user_metadata?.full_name || user?.email}
+                </p>
+                <p className="mt-0.5 truncate font-mono text-xs text-ink-secondary">
+                  {user?.email}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {user?.email_confirmed_at ? (
+                  <Badge tone="success">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Email Verified
+                  </Badge>
+                ) : (
+                  <Badge tone="brand">
+                    <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    Email Unconfirmed
+                  </Badge>
+                )}
+
+                {!accountLoading && accountStatus && (
+                  <Badge tone={statusMeta.badgeTone}>{statusMeta.badgeLabel}</Badge>
+                )}
+              </div>
+            </div>
+
+            {accountLoading ? (
+              <div className="flex items-center gap-3 py-6 text-sm text-ink-secondary" role="status">
+                <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden="true" />
+                <span>Verifying SmartServe profile and restaurant memberships via API...</span>
+              </div>
+            ) : (
+              <div className="mt-5 flex items-start gap-4">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-canvas text-ink">
+                  <StatusIcon className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 space-y-1.5">
+                  <h2 className="text-base font-semibold text-ink">{statusMeta.title}</h2>
+                  <p className="text-sm leading-relaxed text-ink-secondary">
+                    {statusMeta.description}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Read-only Restaurant Membership Preview (if any exist) */}
+          {!accountLoading && memberships.length > 0 && (
+            <div className="surface-card p-6 sm:p-7">
+              <div className="flex items-center gap-2.5">
+                <Building2 className="h-4 w-4 text-brand-hover" aria-hidden="true" />
+                <h2 className="text-base font-semibold text-ink">
+                  Verified Restaurant Memberships ({memberships.length})
+                </h2>
+              </div>
+              <ul className="mt-4 divide-y divide-line rounded-xl border border-line">
+                {memberships.map((m) => (
+                  <li
+                    key={m.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-ink">
+                        {m.restaurant?.name || 'Unnamed Restaurant'}
+                      </p>
+                      <p className="truncate font-mono text-xs text-ink-secondary">
+                        slug: {m.restaurant?.slug || '—'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge tone="neutral">{m.role}</Badge>
+                      <Badge tone={m.restaurant?.isActive ? 'success' : 'brand'}>
+                        {m.restaurant?.isActive ? 'Active' : 'Inactive'}
+                      </Badge>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Phase 2.2 / 2.3 Scope Notice */}
+          <div className="rounded-2xl border border-line bg-canvas-subtle/70 p-5 text-sm leading-relaxed text-ink-secondary">
+            <p className="font-semibold text-ink">Next milestone: Phase 2.2 &amp; 2.3</p>
+            <p className="mt-1">
+              Restaurant creation, workspace switching, owner dashboards, and staff invitation
+              provisioning are intentionally gated until database-layer onboarding quotas and
+              invitation RPCs are deployed in Phase 2.2 and 2.3.
+            </p>
+            {account?.authUser?.id && (
+              <p className="mt-2 font-mono text-xs text-ink-secondary">
+                Account status: {account.accountStatus}
+              </p>
+            )}
+          </div>
+        </div>
+      </Container>
+    </section>
+  );
+}

@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Menu, X, ArrowUpRight } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Menu, X, ArrowUpRight, UserCircle2, LogOut } from 'lucide-react';
 import { BrandMark } from '../../assets/BrandMark';
 import { Container } from '../common/Container';
 import { Button } from '../common/Button';
 import { StatusIndicator } from '../common/StatusIndicator';
 import { useAppContext } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 
 const NAV_ITEMS = [
   { label: 'Interfaces', href: '/#interfaces' },
@@ -17,6 +18,8 @@ const NAV_ITEMS = [
 export function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { health, loading, error } = useAppContext();
+  const { initialized, isAuthenticated, signOut } = useAuth();
+  const navigate = useNavigate();
 
   const statusState = loading ? 'loading' : error ? 'offline' : 'online';
   const statusLabel = loading
@@ -24,6 +27,12 @@ export function Navbar() {
     : error
       ? 'API Offline'
       : `API Online · v${health?.version || '0.1.0'}`;
+
+  const handleSignOut = async () => {
+    setMobileMenuOpen(false);
+    await signOut();
+    navigate('/login', { replace: true });
+  };
 
   return (
     <header className="sticky top-0 z-40 border-b border-line/80 bg-canvas/90 backdrop-blur-md">
@@ -53,17 +62,35 @@ export function Navbar() {
             ))}
           </nav>
 
-          <div className="hidden items-center gap-3 lg:flex">
+          <div className="hidden items-center gap-2.5 lg:flex">
             <a
               href="/#system-status"
               className="rounded-full border border-line bg-canvas-surface px-3 py-1.5 transition-colors hover:border-line-strong"
             >
               <StatusIndicator state={statusState} label={statusLabel} />
             </a>
-            <Button as="a" href="/#interfaces" size="sm">
-              Explore Platform
-              <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
+            {initialized && isAuthenticated ? (
+              <>
+                <Button as={Link} to="/account" variant="secondary" size="sm">
+                  <UserCircle2 className="h-4 w-4" aria-hidden="true" />
+                  Account
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={handleSignOut}>
+                  <LogOut className="h-4 w-4" aria-hidden="true" />
+                  Sign out
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button as={Link} to="/login" variant="ghost" size="sm">
+                  Sign in
+                </Button>
+                <Button as={Link} to="/register" size="sm">
+                  Get Started
+                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </>
+            )}
           </div>
 
           <button
@@ -91,16 +118,55 @@ export function Navbar() {
                 </a>
               ))}
             </nav>
-            <div className="mt-4 flex items-center justify-between border-t border-line pt-4">
-              <StatusIndicator state={statusState} label={statusLabel} />
-              <Button
-                as="a"
-                href="/#system-status"
-                size="sm"
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                API Status
-              </Button>
+            <div className="mt-4 space-y-3 border-t border-line pt-4">
+              <div className="flex items-center justify-between">
+                <StatusIndicator state={statusState} label={statusLabel} />
+                <a
+                  href="/#system-status"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="text-xs font-semibold text-brand-hover hover:underline"
+                >
+                  API Status
+                </a>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {initialized && isAuthenticated ? (
+                  <>
+                    <Button
+                      as={Link}
+                      to="/account"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      Account
+                    </Button>
+                    <Button type="button" variant="primary" size="sm" onClick={handleSignOut}>
+                      Sign out
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      as={Link}
+                      to="/login"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      Sign in
+                    </Button>
+                    <Button
+                      as={Link}
+                      to="/register"
+                      size="sm"
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      Get Started
+                    </Button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}

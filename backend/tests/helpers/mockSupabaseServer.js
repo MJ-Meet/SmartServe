@@ -140,7 +140,7 @@ export const startMockSupabaseServer = async () => {
       }
       const matched = MEMBERSHIPS.filter(
         (m) =>
-          m.restaurant_id === restId &&
+          (!restId || m.restaurant_id === restId) &&
           m.user_id === userId &&
           (isActiveParam !== 'eq.true' || m.is_active === true)
       );
