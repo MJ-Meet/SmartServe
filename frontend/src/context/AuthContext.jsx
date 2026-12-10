@@ -17,46 +17,62 @@ import {
   signUpWithEmail,
   updateAccountPassword,
 } from '../services/authService';
+import { extractSessionBinding } from '../utils/authValidation';
 
 export const AuthContext = createContext(null);
 
-// Stores ONLY the verified recovery user's UUID (never any JWT/token) so
-// refreshing /reset-password preserves verified recovery state while preventing
-// normal authenticated sessions or forged query params from entering recovery.
-export const RECOVERY_UID_STORAGE_KEY = 'smartserve_verified_recovery_uid';
+// Stores ONLY non-secret `{ userId, sessionId }` extracted from the verified
+// recovery session's JWT `session_id` claim (never storing access or refresh tokens).
+// Survives /reset-password reload & same-session token refresh, while automatically
+// rejecting any different ordinary session for the same user.
+export const RECOVERY_BINDING_STORAGE_KEY = 'smartserve_verified_recovery_binding';
 
-const readStoredRecoveryUid = () => {
+const readStoredRecoveryBinding = () => {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return null;
-    return window.sessionStorage.getItem(RECOVERY_UID_STORAGE_KEY) || null;
+    const raw = window.sessionStorage.getItem(RECOVERY_BINDING_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.userId === 'string' && typeof parsed?.sessionId === 'string') {
+      return { userId: parsed.userId, sessionId: parsed.sessionId };
+    }
+    return null;
   } catch {
     return null;
   }
 };
 
-const writeStoredRecoveryUid = (uid) => {
+const writeStoredRecoveryBinding = (binding) => {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return;
-    if (uid) {
-      window.sessionStorage.setItem(RECOVERY_UID_STORAGE_KEY, uid);
+    if (binding?.userId && binding?.sessionId) {
+      window.sessionStorage.setItem(
+        RECOVERY_BINDING_STORAGE_KEY,
+        JSON.stringify({ userId: binding.userId, sessionId: binding.sessionId })
+      );
     } else {
-      window.sessionStorage.removeItem(RECOVERY_UID_STORAGE_KEY);
+      window.sessionStorage.removeItem(RECOVERY_BINDING_STORAGE_KEY);
     }
   } catch {
-    // Ignore storage unavailability (e.g., private browsing / SSR)
+    // Ignore storage unavailability (private browsing / SSR)
   }
 };
+
+const bindingsMatch = (a, b) =>
+  Boolean(a && b && a.userId === b.userId && a.sessionId === b.sessionId);
 
 /**
  * Centralized authentication provider backed by the single shared Supabase client.
  *
  * Guarantees:
- * - Single onAuthStateChange subscription + cross-tab storage synchronization
+ * - Single onAuthStateChange subscription + generation-guarded cross-tab storage sync
+ * - Session-bound (`userId` + JWT `session_id`) verified recovery lifecycle:
+ *     * preserved across /reset-password refresh & same-session TOKEN_REFRESHED
+ *     * invalidated immediately when a different ordinary session replaces it
+ *     * never discarded prematurely by a failed sign-in attempt
+ *     * delayed recovery callback cannot mark a different active session as verified
  * - Immediate synchronous identity & tenant cleanup on User A -> User B or sign-out
- * - Monotonic request generation & expected userId binding prevent stale /api/me overwrites
- * - Initial getSession() hydration never overrides newer onAuthStateChange events
- * - Explicit verified recovery lifecycle (cannot be forged via URL query params;
- *   not prematurely terminated by ordinary USER_UPDATED events)
+ * - Strict /api/me response validation (rejects missing, malformed, or mismatched identity)
  * - Honest sign-out lifecycle (success notice emitted ONLY after signOut resolves)
  */
 export function AuthProvider({
@@ -91,6 +107,7 @@ export function AuthProvider({
   fetchIdentityRef.current = fetchIdentityFn;
 
   const activeUserIdRef = useRef(null);
+  const activeSessionBindingRef = useRef(null);
   const authEventSeqRef = useRef(0);
   const accountRequestGenRef = useRef(0);
   const accountAbortRef = useRef(null);
@@ -141,10 +158,20 @@ export function AuthProvider({
           return null;
         }
 
-        // Reject any response whose authUser.id does not match the active identity
-        if (identity?.authUser?.id && identity.authUser.id !== targetUserId) {
+        // Strict identity validation: require well-formed identity with matching authUser.id
+        const validIdentity =
+          identity &&
+          typeof identity === 'object' &&
+          typeof identity.authUser?.id === 'string' &&
+          identity.authUser.id === targetUserId &&
+          typeof identity.accountStatus === 'string' &&
+          identity.accountStatus.trim().length > 0;
+
+        if (!validIdentity) {
           setAccount(null);
-          setAccountError('Authenticated account identity mismatch detected. Please refresh.');
+          setAccountError(
+            'Unable to verify authenticated account identity. Please refresh and try again.'
+          );
           return null;
         }
 
@@ -178,25 +205,42 @@ export function AuthProvider({
     (event, nextSession) => {
       const nextUser = nextSession?.user ?? null;
       const nextUserId = nextUser?.id ?? null;
+      const nextBinding = extractSessionBinding(nextSession);
+
       const prevUserId = activeUserIdRef.current;
+      const prevBinding = activeSessionBindingRef.current;
       const identityChanged = nextUserId !== prevUserId;
+      const sessionChanged =
+        Boolean(nextBinding || prevBinding) && !bindingsMatch(nextBinding, prevBinding);
 
       activeUserIdRef.current = nextUserId;
+      activeSessionBindingRef.current = nextBinding;
       setSession(nextSession ?? null);
       setUser(nextUser);
 
-      if (event === 'PASSWORD_RECOVERY' && nextUserId) {
-        writeStoredRecoveryUid(nextUserId);
-        setIsRecoverySession(true);
+      // Recovery state strictly bound to verified `{ userId, sessionId }`
+      if (event === 'PASSWORD_RECOVERY') {
+        if (nextBinding) {
+          writeStoredRecoveryBinding(nextBinding);
+          setIsRecoverySession(true);
+        } else {
+          // Fail closed if session_id binding cannot be reliably extracted
+          writeStoredRecoveryBinding(null);
+          setIsRecoverySession(false);
+        }
       } else if (event === 'SIGNED_OUT' || !nextUserId) {
-        writeStoredRecoveryUid(null);
+        writeStoredRecoveryBinding(null);
         setIsRecoverySession(false);
       } else {
-        const storedRecoveryUid = readStoredRecoveryUid();
-        if (storedRecoveryUid && storedRecoveryUid === nextUserId) {
+        const storedBinding = readStoredRecoveryBinding();
+        if (storedBinding && bindingsMatch(storedBinding, nextBinding)) {
+          // Same verified recovery session (e.g., page reload or same-session TOKEN_REFRESHED)
           setIsRecoverySession(true);
-        } else if (identityChanged) {
-          writeStoredRecoveryUid(null);
+        } else {
+          // Different ordinary session (even for the same user) or no verified recovery binding
+          if (storedBinding && (identityChanged || sessionChanged)) {
+            writeStoredRecoveryBinding(null);
+          }
           setIsRecoverySession(false);
         }
       }
@@ -209,7 +253,7 @@ export function AuthProvider({
         setAccountLoading(Boolean(nextUserId));
         notifyTenantReset();
       }
-      // Note: routine TOKEN_REFRESHED / USER_UPDATED for the SAME userId intentionally
+      // Note: routine TOKEN_REFRESHED / USER_UPDATED for the SAME `(userId, sessionId)`
       // preserves valid account, memberships, activeRestaurant, and unfinished recovery state.
 
       setInitialized(true);
@@ -249,19 +293,35 @@ export function AuthProvider({
         }
       });
 
-    // Cross-tab synchronization: when another tab signs out or switches accounts,
-    // reconcile immediately with Supabase Auth storage.
+    // Generation-guarded cross-tab synchronization: newer auth events always win,
+    // and out-of-order storage getSession() snapshots are discarded.
     const handleStorageEvent = (e) => {
       if (!mounted) return;
-      if (e.key && !e.key.includes('auth-token') && e.key !== RECOVERY_UID_STORAGE_KEY) {
+      if (e.key && !e.key.includes('auth-token') && e.key !== RECOVERY_BINDING_STORAGE_KEY) {
         return;
       }
+
+      const seqBeforeSync = authEventSeqRef.current;
       activeClient.auth
         .getSession()
         .then(({ data }) => {
           if (!mounted) return;
+          if (authEventSeqRef.current !== seqBeforeSync) return;
+
+          const nextSession = data?.session ?? null;
+          const nextBinding = extractSessionBinding(nextSession);
+          const nextUserId = nextSession?.user?.id ?? null;
+
+          // Avoid redundant transitions when storage still reflects the exact same session
+          if (
+            nextUserId === activeUserIdRef.current &&
+            bindingsMatch(nextBinding, activeSessionBindingRef.current)
+          ) {
+            return;
+          }
+
           authEventSeqRef.current += 1;
-          applySessionTransition(data?.session ? 'STORAGE_SYNC' : 'SIGNED_OUT', data?.session ?? null);
+          applySessionTransition(nextSession ? 'STORAGE_SYNC' : 'SIGNED_OUT', nextSession);
         })
         .catch(() => {});
     };
@@ -305,10 +365,28 @@ export function AuthProvider({
     refreshAccount(userId);
   }, [initialized, userId, isRecoverySession, refreshAccount, invalidatePendingAccountRequests]);
 
-  const markRecoverySessionVerified = useCallback((verifiedUserId) => {
-    if (!verifiedUserId) return;
-    writeStoredRecoveryUid(verifiedUserId);
+  /**
+   * Marks recovery verified ONLY when `verifiedSession` yields a valid
+   * `{ userId, sessionId }` binding AND matches the currently active session
+   * (or initializes it if the auth listener hasn't flushed yet).
+   * Prevents a delayed callback from marking a different active session as verified.
+   */
+  const markRecoverySessionVerified = useCallback((verifiedSession) => {
+    const verifiedBinding = extractSessionBinding(verifiedSession);
+    if (!verifiedBinding) {
+      writeStoredRecoveryBinding(null);
+      setIsRecoverySession(false);
+      return false;
+    }
+
+    const currentBinding = activeSessionBindingRef.current;
+    if (!bindingsMatch(currentBinding, verifiedBinding)) {
+      return false;
+    }
+
+    writeStoredRecoveryBinding(verifiedBinding);
     setIsRecoverySession(true);
+    return true;
   }, []);
 
   const clearAuthNotice = useCallback(() => {
@@ -320,25 +398,30 @@ export function AuthProvider({
       setAuthNotice('');
       setLoading(true);
       try {
-        writeStoredRecoveryUid(null);
+        const result = await signInWithPassword({ email, password }, activeClient);
+        // Clear any prior recovery marker ONLY after sign-in actually succeeds
+        writeStoredRecoveryBinding(null);
         setIsRecoverySession(false);
-        return await signInWithPassword({ email, password });
+        return result;
       } finally {
         setLoading(false);
       }
     },
-    []
+    [activeClient]
   );
 
-  const signUp = useCallback(async ({ fullName, email, password }) => {
-    setAuthNotice('');
-    setLoading(true);
-    try {
-      return await signUpWithEmail({ fullName, email, password });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const signUp = useCallback(
+    async ({ fullName, email, password }) => {
+      setAuthNotice('');
+      setLoading(true);
+      try {
+        return await signUpWithEmail({ fullName, email, password }, activeClient);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeClient]
+  );
 
   const signOut = useCallback(async () => {
     setLoading(true);
@@ -347,8 +430,9 @@ export function AuthProvider({
       await signOutSession(activeClient);
       authEventSeqRef.current += 1;
       activeUserIdRef.current = null;
+      activeSessionBindingRef.current = null;
       invalidatePendingAccountRequests();
-      writeStoredRecoveryUid(null);
+      writeStoredRecoveryBinding(null);
       setIsRecoverySession(false);
       setSession(null);
       setUser(null);
@@ -368,8 +452,9 @@ export function AuthProvider({
       await signOutSession(activeClient);
       authEventSeqRef.current += 1;
       activeUserIdRef.current = null;
+      activeSessionBindingRef.current = null;
       invalidatePendingAccountRequests();
-      writeStoredRecoveryUid(null);
+      writeStoredRecoveryBinding(null);
       setIsRecoverySession(false);
       setSession(null);
       setUser(null);
@@ -401,7 +486,7 @@ export function AuthProvider({
       try {
         const result = await updateAccountPassword(newPassword, activeClient);
         // Clear verified recovery state ONLY after password update succeeds
-        writeStoredRecoveryUid(null);
+        writeStoredRecoveryBinding(null);
         setIsRecoverySession(false);
         return result;
       } finally {

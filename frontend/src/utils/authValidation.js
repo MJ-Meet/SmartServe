@@ -131,6 +131,48 @@ export const isDuplicateSignupError = (error) => {
 };
 
 /**
+ * Extracts a non-secret `{ userId, sessionId }` binding from a Supabase Auth
+ * session by decoding the standard `session_id` claim inside the session JWT.
+ *
+ * Never stores, returns, or logs the access or refresh token itself.
+ * Fails closed (returns null) if `user.id` or `session_id` cannot be reliably extracted.
+ */
+export const extractSessionBinding = (session) => {
+  const userId = typeof session?.user?.id === 'string' ? session.user.id.trim() : '';
+  const token = typeof session?.access_token === 'string' ? session.access_token : '';
+  if (!userId || !token) {
+    return null;
+  }
+
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) {
+    return null;
+  }
+
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+    const jsonStr =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('utf8');
+    const payload = JSON.parse(jsonStr);
+
+    const sessionId =
+      typeof payload?.session_id === 'string' ? payload.session_id.trim() : '';
+    const sub = typeof payload?.sub === 'string' ? payload.sub.trim() : '';
+
+    if (!sessionId || (sub && sub !== userId)) {
+      return null;
+    }
+
+    return { userId, sessionId };
+  } catch {
+    return null;
+  }
+};
+
+/**
  * Translates Supabase Auth errors into safe, user-friendly messages without
  * leaking tokens, internal URLs, or account existence details.
  */

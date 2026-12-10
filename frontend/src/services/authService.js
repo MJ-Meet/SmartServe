@@ -2,10 +2,12 @@ import { apiClient } from './apiClient';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 import { buildAuthCallbackUrl, isDuplicateSignupError } from '../utils/authValidation';
 
-const ALLOWED_OTP_TYPES = new Set(['signup', 'recovery', 'email', 'invite', 'email_change']);
+// Reserved query parameter used by @supabase/auth-js v2.120+ to identify
+// a specific PKCE verifier slot in storage.
+const PKCE_FLOW_ID_PARAM = 'sb_flow_id';
 
 // Module-level deduplication prevents React StrictMode double-effects or
-// concurrent re-renders from redeeming single-use PKCE codes / OTP tokens twice.
+// concurrent re-renders from redeeming a single-use PKCE code twice.
 const inFlightCallbackRedemptions = new Map();
 
 const requireSupabaseClient = (overrideClient = null) => {
@@ -18,8 +20,8 @@ const requireSupabaseClient = (overrideClient = null) => {
   return supabase;
 };
 
-export const signInWithPassword = async ({ email, password }) => {
-  const client = requireSupabaseClient();
+export const signInWithPassword = async ({ email, password }, clientOverride = null) => {
+  const client = requireSupabaseClient(clientOverride);
   const { data, error } = await client.auth.signInWithPassword({
     email: email.trim().toLowerCase(),
     password,
@@ -120,14 +122,16 @@ export const resendEmailVerification = async (email, clientOverride = null) => {
 };
 
 /**
- * Explicitly redeems a Supabase email callback URL (`?code=...`,
- * `?token_hash=...&type=...`, or `#access_token=...&refresh_token=...`).
+ * Strictly PKCE-only callback redemption for `/auth/callback`.
  *
  * Security & reliability invariants:
- * - Deduplicates concurrent/StrictMode invocations for the same callback payload
- * - Fails closed when no verification credentials are present (NEVER treats an
- *   unrelated existing session as proof that a new email link succeeded)
- * - Returns `{ session, user, isRecovery, nextParam }` only on genuine redemption
+ * - Accepts ONLY a single PKCE authorization `code` exchanged via `exchangeCodeForSession`
+ * - Explicitly rejects unsupported implicit fragment tokens (`#access_token`/`#refresh_token`),
+ *   unused `token_hash` OTP parameters, and conflicting/duplicate `code` parameters
+ * - Determines `isRecovery` strictly from the SDK's PKCE verifier-bound
+ *   `data.redirectType === 'recovery'` (NEVER from user-controlled `type` or `next` URL params!)
+ * - Deduplicates concurrent / React StrictMode double-mount invocations
+ * - Fails closed when `code` is missing (never treats an unrelated existing session as success)
  */
 export const redeemAuthCallback = ({ search = '', hash = '' }, clientOverride = null) => {
   const cacheKey = `${search}|${hash}`;
@@ -142,71 +146,78 @@ export const redeemAuthCallback = ({ search = '', hash = '' }, clientOverride = 
 
     const urlError = searchParams.get('error') || hashParams.get('error');
     const urlErrorCode = searchParams.get('error_code') || hashParams.get('error_code');
-    const queryType = searchParams.get('type') || '';
-    const hashType = hashParams.get('type') || '';
-    const effectiveType = hashType || queryType;
     const nextParam = searchParams.get('next');
 
-    const isRecovery = effectiveType === 'recovery' || nextParam === '/reset-password';
+    // UI error-copy hint ONLY (never used to authorize or classify a verified recovery session)
+    const errorRecoveryHint =
+      searchParams.get('type') === 'recovery' ||
+      hashParams.get('type') === 'recovery' ||
+      nextParam === '/reset-password';
 
     if (urlError || urlErrorCode) {
       const err = new Error('Verification link returned an authentication error');
       err.code = urlErrorCode || urlError || 'callback_error';
-      err.isRecovery = isRecovery;
+      err.isRecovery = errorRecoveryHint;
       throw err;
     }
 
-    const code = searchParams.get('code');
-    const tokenHash = searchParams.get('token_hash');
-    const accessToken = hashParams.get('access_token');
-    const refreshToken = hashParams.get('refresh_token');
+    // Reject unsupported implicit fragment token pairs and token_hash OTP params
+    const hasImplicitTokens =
+      hashParams.has('access_token') ||
+      hashParams.has('refresh_token') ||
+      searchParams.has('access_token') ||
+      searchParams.has('refresh_token');
+    const hasTokenHash = searchParams.has('token_hash') || hashParams.has('token_hash');
 
-    let verifiedSession = null;
-    let verifiedUser = null;
+    if (hasImplicitTokens || hasTokenHash) {
+      const err = new Error('Unsupported authentication callback flow; PKCE code is required');
+      err.code = 'unsupported_callback_flow';
+      err.isRecovery = errorRecoveryHint;
+      throw err;
+    }
 
-    if (code) {
-      const { data, error } = await client.auth.exchangeCodeForSession(code);
-      if (error || !data?.session?.user) {
-        const err = error || new Error('Authorization code exchange did not establish a session');
-        err.isRecovery = isRecovery;
-        throw err;
-      }
-      verifiedSession = data.session;
-      verifiedUser = data.session.user;
-    } else if (tokenHash && ALLOWED_OTP_TYPES.has(effectiveType)) {
-      const { data, error } = await client.auth.verifyOtp({
-        token_hash: tokenHash,
-        type: effectiveType,
-      });
-      if (error || !data?.user) {
-        const err = error || new Error('OTP token verification failed');
-        err.isRecovery = isRecovery;
-        throw err;
-      }
-      verifiedSession = data.session || null;
-      verifiedUser = data.user;
-    } else if (accessToken && refreshToken) {
-      const { data, error } = await client.auth.setSession({
-        access_token: accessToken,
-        refresh_token: refreshToken,
-      });
-      if (error || !data?.session?.user) {
-        const err = error || new Error('Session token redemption failed');
-        err.isRecovery = isRecovery;
-        throw err;
-      }
-      verifiedSession = data.session;
-      verifiedUser = data.session.user;
-    } else {
-      const err = new Error('Missing verification credentials in callback URL');
+    const codes = searchParams
+      .getAll('code')
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    if (codes.length === 0) {
+      const err = new Error('Missing PKCE verification code in callback URL');
       err.code = 'missing_callback_credentials';
-      err.isRecovery = isRecovery;
+      err.isRecovery = errorRecoveryHint;
       throw err;
     }
+
+    if (codes.length > 1) {
+      const err = new Error('Conflicting PKCE verification codes in callback URL');
+      err.code = 'conflicting_callback_credentials';
+      err.isRecovery = errorRecoveryHint;
+      throw err;
+    }
+
+    const code = codes[0];
+    const flowId = searchParams.get(PKCE_FLOW_ID_PARAM)?.trim() || undefined;
+    const exchangeOptions = flowId ? { flowId } : undefined;
+
+    const { data, error } = exchangeOptions
+      ? await client.auth.exchangeCodeForSession(code, exchangeOptions)
+      : await client.auth.exchangeCodeForSession(code);
+
+    if (error || !data?.session?.user) {
+      const err = error || new Error('Authorization code exchange did not establish a session');
+      err.isRecovery = errorRecoveryHint;
+      throw err;
+    }
+
+    // Authoritative recovery classification strictly from the SDK's PKCE verifier metadata
+    // (`resetPasswordForEmail()` binds `${codeVerifier}/recovery` -> `data.redirectType === 'recovery'`).
+    // User-tampered `?type=recovery&next=/reset-password` on a signup link yields `redirectType === null`.
+    const isRecovery = data.redirectType === 'recovery';
 
     return {
-      session: verifiedSession,
-      user: verifiedUser,
+      session: data.session,
+      user: data.session.user,
+      redirectType: data.redirectType ?? null,
       isRecovery,
       nextParam,
     };
@@ -214,9 +225,9 @@ export const redeemAuthCallback = ({ search = '', hash = '' }, clientOverride = 
 
   inFlightCallbackRedemptions.set(cacheKey, redemptionPromise);
 
-  // Retain briefly to coalesce StrictMode double-mounts, then evict so
-  // subsequent retries with a new link are unaffected. Uses .then(fn, fn)
-  // rather than .finally() so rejected redemptions never spawn an unhandled derived promise.
+  // Retain briefly to coalesce StrictMode double-mounts, then evict cleanly.
+  // Uses .then(fn, fn) instead of .finally() so rejected redemptions never create
+  // an unhandled derived Promise rejection.
   const scheduleEvict = () => {
     setTimeout(() => {
       if (inFlightCallbackRedemptions.get(cacheKey) === redemptionPromise) {

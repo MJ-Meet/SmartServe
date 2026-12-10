@@ -14,14 +14,9 @@ export function AuthCallbackPage() {
   const { markRecoverySessionVerified } = useAuth();
 
   const [callbackError, setCallbackError] = useState('');
-  const [isRecoveryFlow, setIsRecoveryFlow] = useState(() => {
+  const [isRecoveryHint, setIsRecoveryHint] = useState(() => {
     const sp = new URLSearchParams(location.search);
-    const hp = new URLSearchParams(location.hash?.startsWith('#') ? location.hash.slice(1) : '');
-    return (
-      sp.get('type') === 'recovery' ||
-      hp.get('type') === 'recovery' ||
-      sp.get('next') === '/reset-password'
-    );
+    return sp.get('type') === 'recovery' || sp.get('next') === '/reset-password';
   });
 
   useEffect(() => {
@@ -29,7 +24,7 @@ export function AuthCallbackPage() {
     const rawSearch = location.search;
     const rawHash = location.hash;
 
-    // Immediately scrub sensitive auth tokens/codes from the browser URL bar
+    // Immediately scrub sensitive auth codes/params from the browser URL bar
     if (
       typeof window !== 'undefined' &&
       window.history?.replaceState &&
@@ -43,19 +38,29 @@ export function AuthCallbackPage() {
         const result = await redeemAuthCallback({ search: rawSearch, hash: rawHash });
         if (!active) return;
 
+        // Trust strictly the SDK's PKCE verifier-bound redirectType === 'recovery'
         if (result.isRecovery) {
-          setIsRecoveryFlow(true);
-          markRecoverySessionVerified(result.user?.id || result.session?.user?.id);
+          setIsRecoveryHint(true);
+          const bound = markRecoverySessionVerified(result.session);
+          if (!bound) {
+            setCallbackError(
+              'Unable to bind password recovery to this session safely. Please request a new password reset link.'
+            );
+            return;
+          }
           navigate('/reset-password', { replace: true });
           return;
         }
 
-        const safeDestination = sanitizeRedirectPath(result.nextParam, '/account');
+        // Non-recovery callback: forbid navigating to /reset-password even if URL was tampered
+        const safeDestination = sanitizeRedirectPath(result.nextParam, '/account', {
+          allowResetPassword: false,
+        });
         navigate(safeDestination, { replace: true });
       } catch (err) {
         if (!active) return;
         const recovery = Boolean(err?.isRecovery);
-        setIsRecoveryFlow(recovery);
+        setIsRecoveryHint(recovery);
         setCallbackError(
           recovery
             ? 'This password recovery link is invalid, already used, or has expired. Please request a new reset email.'
@@ -85,7 +90,7 @@ export function AuthCallbackPage() {
             {callbackError}
           </AuthAlert>
           <div className="flex flex-col gap-2.5 sm:flex-row">
-            {isRecoveryFlow ? (
+            {isRecoveryHint ? (
               <Button as={Link} to="/forgot-password" size="lg" className="w-full">
                 <span>Request new reset link</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />

@@ -158,10 +158,26 @@ test('E1: Real email confirmation via Mailpit (unconfirmed login blocked -> real
   const code = callbackUrl.searchParams.get('code');
   assert.ok(code, `Expected PKCE authorization code in callback redirect: ${redirectLocation}`);
 
-  const { data: exchanged, error: exchangeErr } = await signupClient.auth.exchangeCodeForSession(code);
+  const flowId = callbackUrl.searchParams.get('sb_flow_id') || undefined;
+  const { data: exchanged, error: exchangeErr } = await signupClient.auth.exchangeCodeForSession(
+    code,
+    flowId ? { flowId } : undefined
+  );
   assert.equal(exchangeErr, null, exchangeErr?.message);
   assert.ok(exchanged.session?.access_token);
+  assert.notEqual(
+    exchanged.redirectType,
+    'recovery',
+    'Real signup PKCE exchange must never classify as recovery'
+  );
   assert.ok(exchanged.session.user.email_confirmed_at, 'email_confirmed_at must be populated by real verification');
+  const signupJwtPayload = JSON.parse(
+    Buffer.from(exchanged.session.access_token.split('.')[1], 'base64url').toString('utf8')
+  );
+  assert.ok(
+    typeof signupJwtPayload.session_id === 'string' && signupJwtPayload.session_id.length > 0,
+    'Real Supabase session JWT must include a non-empty session_id claim'
+  );
 
   // 5. Login now succeeds cleanly
   const postConfirmLogin = await createPkceClient().auth.signInWithPassword({
@@ -208,9 +224,25 @@ test('E2: Real password recovery via Mailpit (recovery params preserved -> real 
   assert.ok(code, `Expected PKCE code on recovery redirect: ${redirectLocation}`);
 
   // 4. Exchange real recovery PKCE code to establish the recovered session
-  const { data: recData, error: recErr } = await recoveryClient.auth.exchangeCodeForSession(code);
+  const recFlowId = callbackUrl.searchParams.get('sb_flow_id') || undefined;
+  const { data: recData, error: recErr } = await recoveryClient.auth.exchangeCodeForSession(
+    code,
+    recFlowId ? { flowId: recFlowId } : undefined
+  );
   assert.equal(recErr, null, recErr?.message);
   assert.ok(recData.session?.access_token);
+  assert.equal(
+    recData.redirectType,
+    'recovery',
+    'Real password recovery PKCE exchange must return redirectType="recovery"'
+  );
+  const recoveryJwtPayload = JSON.parse(
+    Buffer.from(recData.session.access_token.split('.')[1], 'base64url').toString('utf8')
+  );
+  assert.ok(
+    typeof recoveryJwtPayload.session_id === 'string' && recoveryJwtPayload.session_id.length > 0,
+    'Recovery session JWT must include a non-empty session_id claim'
+  );
 
   // 5. Update password through the actual recovered session
   const { error: updateErr } = await recoveryClient.auth.updateUser({
@@ -231,6 +263,14 @@ test('E2: Real password recovery via Mailpit (recovery params preserved -> real 
   });
   assert.equal(newLogin.error, null, newLogin.error?.message);
   assert.ok(newLogin.data.session?.access_token);
+  const newLoginJwtPayload = JSON.parse(
+    Buffer.from(newLogin.data.session.access_token.split('.')[1], 'base64url').toString('utf8')
+  );
+  assert.notEqual(
+    newLoginJwtPayload.session_id,
+    recoveryJwtPayload.session_id,
+    'A subsequent ordinary login for the same user must mint a distinct session_id'
+  );
 
   // 7. Reusing the already-consumed recovery link fails safely
   const reuseRes = await fetch(recoveryVerifyLink, { redirect: 'manual' });
