@@ -140,14 +140,36 @@ export function OnboardingSuccessPage() {
               </div>
 
               <div className="flex flex-col gap-3 sm:flex-row">
-                <Button as={Link} to="/account" size="lg" className="flex-1">
-                  <span>Go to account</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Button>
+                {verifiedMembership.restaurant?.isActive &&
+                (verifiedMembership.restaurantId || verifiedMembership.restaurant?.id) ? (
+                  <Button
+                    as={Link}
+                    to={`/app/${verifiedMembership.restaurantId || verifiedMembership.restaurant.id}/overview`}
+                    size="lg"
+                    className="flex-1"
+                  >
+                    <span>Enter workspace</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <Button as={Link} to="/workspaces" size="lg" className="flex-1">
+                    <span>Open workspaces</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                )}
                 <Button as={Link} to="/onboarding" variant="secondary" size="lg" className="flex-1">
                   <PlusCircle className="h-4 w-4" aria-hidden="true" />
                   <span>Create another restaurant</span>
                 </Button>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-4 text-xs font-medium text-ink-secondary">
+                <Link to="/workspaces" className="hover:text-ink hover:underline">
+                  View all workspaces
+                </Link>
+                <span aria-hidden="true">·</span>
+                <Link to="/account" className="hover:text-ink hover:underline">
+                  Go to account
+                </Link>
               </div>
             </div>
           ) : (

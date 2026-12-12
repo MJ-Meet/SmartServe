@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Menu, X, ArrowUpRight, UserCircle2, LogOut } from 'lucide-react';
+import { Menu, X, ArrowUpRight, UserCircle2, LogOut, Grid2X2 } from 'lucide-react';
 import { BrandMark } from '../../assets/BrandMark';
 import { Container } from '../common/Container';
 import { Button } from '../common/Button';
@@ -59,23 +59,27 @@ export function Navbar() {
               <a
                 key={item.label}
                 href={item.href}
-                className="rounded-lg px-3.5 py-2 text-sm font-medium text-ink-secondary transition-colors hover:bg-canvas-subtle hover:text-ink"
+                className="whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium text-ink-secondary transition-colors hover:bg-canvas-subtle hover:text-ink"
               >
                 {item.label}
               </a>
             ))}
           </nav>
 
-          <div className="hidden items-center gap-2.5 lg:flex">
+          <div className="hidden shrink-0 items-center gap-2 lg:flex">
             <a
               href="/#system-status"
-              className="rounded-full border border-line bg-canvas-surface px-3 py-1.5 transition-colors hover:border-line-strong"
+              className="whitespace-nowrap rounded-full border border-line bg-canvas-surface px-3 py-1.5 transition-colors hover:border-line-strong"
             >
               <StatusIndicator state={statusState} label={statusLabel} />
             </a>
             {initialized && isAuthenticated ? (
               <>
-                <Button as={Link} to="/account" variant="secondary" size="sm">
+                <Button as={Link} to="/workspaces" variant="secondary" size="sm">
+                  <Grid2X2 className="h-4 w-4" aria-hidden="true" />
+                  Workspaces
+                </Button>
+                <Button as={Link} to="/account" variant="ghost" size="sm">
                   <UserCircle2 className="h-4 w-4" aria-hidden="true" />
                   Account
                 </Button>
@@ -138,6 +142,15 @@ export function Navbar() {
                   <>
                     <Button
                       as={Link}
+                      to="/workspaces"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      Workspaces
+                    </Button>
+                    <Button
+                      as={Link}
                       to="/account"
                       variant="secondary"
                       size="sm"
@@ -145,7 +158,13 @@ export function Navbar() {
                     >
                       Account
                     </Button>
-                    <Button type="button" variant="primary" size="sm" onClick={handleSignOut}>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      className="col-span-2"
+                      onClick={handleSignOut}
+                    >
                       Sign out
                     </Button>
                   </>

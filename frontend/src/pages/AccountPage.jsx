@@ -101,7 +101,7 @@ export function AccountPage() {
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-mono text-xs uppercase tracking-[0.14em] text-brand-hover">
-                Authenticated Session · Phase 2.2
+                Authenticated Session · Phase 2.3
               </p>
               <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
                 SmartServe Account
@@ -229,12 +229,18 @@ export function AccountPage() {
                     Verified Restaurant Memberships ({memberships.length})
                   </h2>
                 </div>
-                {canOnboardRestaurant && (
-                  <Button as={Link} to="/onboarding" variant="secondary" size="sm">
-                    <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                    <span>Create another restaurant</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button as={Link} to="/workspaces" size="sm">
+                    <span>Open workspaces</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Button>
-                )}
+                  {canOnboardRestaurant && (
+                    <Button as={Link} to="/onboarding" variant="secondary" size="sm">
+                      <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                      <span>Create another restaurant</span>
+                    </Button>
+                  )}
+                </div>
               </div>
               <ul className="mt-4 divide-y divide-line rounded-xl border border-line">
                 {memberships.map((m) => (
@@ -250,11 +256,22 @@ export function AccountPage() {
                         slug: {m.restaurant?.slug || '—'}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Badge tone="neutral">{m.role}</Badge>
                       <Badge tone={m.restaurant?.isActive ? 'success' : 'brand'}>
                         {m.restaurant?.isActive ? 'Active' : 'Inactive'}
                       </Badge>
+                      {m.restaurant?.isActive && (m.restaurantId || m.restaurant?.id) && (
+                        <Button
+                          as={Link}
+                          to={`/app/${m.restaurantId || m.restaurant.id}/overview`}
+                          variant="secondary"
+                          size="sm"
+                        >
+                          <span>Enter</span>
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -262,12 +279,13 @@ export function AccountPage() {
             </div>
           )}
 
-          {/* Phase 2.3 Scope Notice */}
+          {/* Upcoming Milestones Notice */}
           <div className="rounded-2xl border border-line bg-canvas-subtle/70 p-5 text-sm leading-relaxed text-ink-secondary">
-            <p className="font-semibold text-ink">Upcoming milestones: Phase 2.3+</p>
+            <p className="font-semibold text-ink">Upcoming milestones: Phase 2.4+</p>
             <p className="mt-1">
-              Workspace switching, staff invitations, owner operations dashboards, menu management,
-              and QR guest ordering arrive in subsequent phases.
+              Staff invitations, menu management, tables &amp; QR ordering, live kitchen/waiter
+              queues, and analytics arrive in subsequent phases inside your restaurant workspace
+              shell.
             </p>
             {account?.authUser?.id && (
               <p className="mt-2 font-mono text-xs text-ink-secondary">

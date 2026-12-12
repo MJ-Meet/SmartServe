@@ -58,12 +58,40 @@ test('apiClient omits missing auth/tenant headers, updates X-Restaurant-Id synch
   await apiClient.get('/orders', { adapter: mockAdapter });
   assert.equal(captured.at(-1).headers['X-Restaurant-Id'], undefined);
 
-  // 3. Cross-origin protection: external and protocol-relative URLs never receive auth or tenant headers
+  // 3. Cross-origin protection: external, protocol-relative, and caller-overridden baseURLs never receive auth or tenant headers
   currentRestaurantId = '11111111-1111-4111-8111-111111111111';
-  assert.equal(isTrustedApiTarget('/orders', 'http://localhost:5000/api'), true);
-  assert.equal(isTrustedApiTarget('http://localhost:5000/api/orders', 'http://localhost:5000/api'), true);
-  assert.equal(isTrustedApiTarget('https://external.example.com/hook', 'http://localhost:5000/api'), false);
-  assert.equal(isTrustedApiTarget('//external.example.com/hook', 'http://localhost:5000/api'), false);
+  assert.equal(
+    isTrustedApiTarget('/orders', 'http://localhost:5000/api', 'http://localhost:5000/api'),
+    true
+  );
+  assert.equal(
+    isTrustedApiTarget(
+      'http://localhost:5000/api/orders',
+      'http://localhost:5000/api',
+      'http://localhost:5000/api'
+    ),
+    true
+  );
+  assert.equal(
+    isTrustedApiTarget(
+      'https://external.example.com/hook',
+      'http://localhost:5000/api',
+      'http://localhost:5000/api'
+    ),
+    false
+  );
+  assert.equal(
+    isTrustedApiTarget(
+      '//external.example.com/hook',
+      'http://localhost:5000/api',
+      'http://localhost:5000/api'
+    ),
+    false
+  );
+  assert.equal(
+    isTrustedApiTarget('/orders', 'https://attacker.example.com/api', 'http://localhost:5000/api'),
+    false
+  );
 
   await apiClient.get('https://external.example.com/hook', {
     adapter: mockAdapter,

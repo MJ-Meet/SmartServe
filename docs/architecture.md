@@ -109,3 +109,14 @@ This document describes SmartServe's multi-restaurant architecture built on **Re
   2. Atomic staff invitation acceptance RPC (`accept_restaurant_invitation()`) for provisioning `public.profiles` without creating a restaurant (Phase 2.3, via new forward migration).
   3. Socket.IO post-handshake token expiry, logout, membership revocation, profile deactivation, and role reconciliation (mandatory before private operational events in Phases 8–10; see `docs/security.md`).
   4. Express-gated guest QR tokens, session tokens, server-side pricing, and rate limiting (Phases 6–7).
+
+
+---
+
+## Phase 2.3 — Multi-Restaurant Workspace Shell Architecture
+
+- **Canonical Frontend Routes:**
+  - `/workspaces` (`WorkspacesPage`): Account-scoped workspace directory sourced from `GET /api/me` with active/inactive distinction, verified last-workspace resume, search/filtering, and onboarding entry points.
+  - `/app/:restaurantId` → redirects to `/app/:restaurantId/overview`.
+  - `/app/:restaurantId/overview` (`WorkspaceLayout` + `WorkspaceOverviewPage`): Permanent reusable protected application shell featuring a desktop collapsible sidebar, accessible keyboard-navigable `WorkspaceSwitcher`, role-aware grouped navigation (`owner`/`manager`, `kitchen`, `waiter`) with upcoming Phase 2.4–5 modules clearly labeled unavailable, and a responsive mobile/tablet slide-over drawer.
+- **Reusable Tenant API Layer:** `frontend/src/services/tenantApiClient.js` (`createTenantApiClient`, `fetchCurrentRestaurantWorkspace`) works alongside `AppContext` (`verifyAndSelectWorkspace`, `clearWorkspace`, `workspaceGen`, `AbortController`, `registerWorkspaceSocketCleanup`) to guarantee zero cross-restaurant data flashing or stale response overwrites across future modules.

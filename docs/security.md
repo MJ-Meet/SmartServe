@@ -84,3 +84,13 @@ Database RLS helpers (`is_restaurant_member`, `has_restaurant_role`, `is_restaur
   4. Provider-level account enumeration review on Supabase Auth endpoints.
   5. Deployment of Migration 002 (`20261210103000_onboarding_quotas_idempotency.sql`) to the hosted Supabase project following independent review and explicit approval.
 - **Invited-Staff Profile Provisioning (Phase 2.3):** `authenticated` intentionally has **no** direct `INSERT` privilege on `public.profiles`. Phase 2.3 staff invitations will introduce `public.restaurant_invitations` and an atomic `SECURITY DEFINER` `accept_restaurant_invitation(...)` RPC without requiring staff to call `onboard_restaurant_owner()`.
+
+
+---
+
+## Phase 2.3 — Multi-Restaurant Workspace Isolation & Client Security
+
+- **Server-Verified Workspace Context:** Entering `/app/:restaurantId/overview` always verifies active membership, role, and operational status via `GET /api/restaurants/current` using the caller's Bearer JWT and PostgreSQL RLS. Client-side `localStorage` stores ONLY `{ userId, restaurantId }` (`smartserve_last_workspace_pref`) as a convenience preference and is never treated as authorization state.
+- **Initiation-Time Request Binding (`apiClient.js` & `tenantApiClient.js`):** All Axios methods synchronously capture the initiating authenticated identity (`{ userId, sessionId }`) and active restaurant UUID at call time before Axios enters its async interceptor chain. Requests initiated under Restaurant A cannot be retargeted to Restaurant B during async token retrieval, requests initiated under User A fail closed (`AUTH_IDENTITY_CHANGED`) if the account or session changes or JWT `sub` mismatches, and `createTenantApiClient` cancels in-flight requests via `AbortController` and discards stale responses (`WORKSPACE_CHANGED`) across workspace switches.
+- **Strict Configured-Origin Protection:** `isTrustedApiTarget()` validates both `config.url` and any caller-supplied `config.baseURL` against SmartServe's configured API origin, stripping `Authorization`, `X-Restaurant-Id`, and `Idempotency-Key` on untrusted origins.
+- **Socket.IO Continuous Authorization Note:** `AppContext` provides `registerWorkspaceSocketCleanup()` so future workspace socket listeners are torn down immediately on workspace switch, revocation, or logout. Existing handshake-only Socket.IO authentication does not yet provide continuous post-handshake authorization and must be extended before private operational events are introduced in Phase 4.

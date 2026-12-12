@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
+import { registerAuthIdentityProvider } from '../services/apiClient';
 import {
   fetchAccountIdentity,
   requestPasswordResetEmail,
@@ -108,6 +109,20 @@ export function AuthProvider({
 
   const activeUserIdRef = useRef(null);
   const activeSessionBindingRef = useRef(null);
+
+  // Register synchronous identity getter for apiClient so requests initiated under
+  // User A can never attach User B's token across an async getAccessToken() boundary.
+  useEffect(() => {
+    const unregister = registerAuthIdentityProvider(() => {
+      const uid = activeUserIdRef.current;
+      if (!uid) return null;
+      return {
+        userId: uid,
+        sessionId: activeSessionBindingRef.current?.sessionId || null,
+      };
+    });
+    return unregister;
+  }, []);
   const authEventSeqRef = useRef(0);
   const storageSyncGenRef = useRef(0);
   const accountRequestGenRef = useRef(0);

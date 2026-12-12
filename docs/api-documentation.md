@@ -142,3 +142,49 @@ Staff connections authenticate via Supabase Bearer JWT (`socket.handshake.auth.t
 - `restaurant:{restaurantId}:kitchen` (`owner`, `manager`, `kitchen`)
 - `restaurant:{restaurantId}:waiter` (`owner`, `manager`, `waiter`)
 - `restaurant:{restaurantId}:table:{tableId}` *(Phase 3/4 guest session tracking)*
+
+
+---
+
+## Phase 2.3 — Workspace Verification Endpoint
+
+### `GET /api/restaurants/current`
+
+- **Auth & Middleware:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner', 'manager', 'kitchen', 'waiter'])` (default `allowInactiveRestaurant: false`).
+- **Required Headers:**
+  - `Authorization: Bearer <supabase_access_token>`
+  - `X-Restaurant-Id: <restaurant_uuid>`
+- **Database Execution:** Executes through the caller's user-scoped Supabase client (`req.supabase`) under PostgreSQL RLS (no service-role key).
+- **Success (`200 OK`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "restaurant": {
+        "id": "<uuid>",
+        "name": "Spice Terrace",
+        "slug": "spice-terrace",
+        "currency": "INR",
+        "timezone": "Asia/Kolkata",
+        "taxRatePercent": 5,
+        "isActive": true,
+        "city": null,
+        "state": null,
+        "country": null
+      },
+      "membership": {
+        "id": "<uuid>",
+        "restaurantId": "<uuid>",
+        "role": "owner",
+        "isActive": true,
+        "createdAt": "2026-12-12T00:00:00.000Z"
+      },
+      "operationalStatus": "active"
+    }
+  }
+  ```
+- **Error Responses:**
+  - `400` (`VALIDATION_ERROR` / `MISSING_RESTAURANT_ID`) — missing or malformed `X-Restaurant-Id`.
+  - `401` (`UNAUTHORIZED`) — missing, invalid, or revoked Bearer JWT.
+  - `403` (`PROFILE_DEACTIVATED` / `FORBIDDEN` / `RESTAURANT_ACCESS_DENIED`) — deactivated profile or no active membership for the requested restaurant.
+  - `403` (`RESTAURANT_INACTIVE`) — restaurant is inactive (`restaurants.is_active = false`).
