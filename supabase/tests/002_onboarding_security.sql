@@ -196,6 +196,31 @@ BEGIN
     RAISE EXCEPTION 'FAIL [S4]: Invalid timezone expected 22023/INVALID_INPUT, got %/%', v_sqlstate, v_hint;
   END IF;
 
+  -- Unsupported 3-letter currency code (format valid, not in supported allow-list)
+  v_sqlstate := NULL; v_hint := NULL;
+  BEGIN
+    PERFORM public.onboard_restaurant_owner(
+      v_req_fail, 'Aarav Mehta', 'Bad Currency Venue', 'bad-currency-venue',
+      p_currency => 'ZZZ'
+    );
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_hint = PG_EXCEPTION_HINT;
+  END;
+  IF v_sqlstate <> '22023' OR v_hint <> 'INVALID_INPUT' THEN
+    RAISE EXCEPTION 'FAIL [S4]: Unsupported currency expected 22023/INVALID_INPUT, got %/%', v_sqlstate, v_hint;
+  END IF;
+
+  -- Authorized owner direct UPDATE of public.restaurants to unsupported currency also blocked
+  v_sqlstate := NULL;
+  BEGIN
+    UPDATE public.restaurants SET currency = 'ZZZ' WHERE id = v_rest1_id;
+  EXCEPTION WHEN check_violation THEN
+    v_sqlstate := '23514';
+  END;
+  IF v_sqlstate <> '23514' THEN
+    RAISE EXCEPTION 'FAIL [S4]: Direct restaurants.currency UPDATE to ZZZ was not rejected by chk_restaurants_supported_currency';
+  END IF;
+
   -- Short slug (<3 chars)
   v_sqlstate := NULL;
   BEGIN
@@ -428,9 +453,50 @@ BEGIN
       v_sqlstate, v_hint;
   END IF;
 
+  -- --------------------------------------------------------------------------
+  -- S13: Read-only get_onboarding_request_status(uuid) isolation & authorization
+  -- --------------------------------------------------------------------------
+  -- Own active restaurant (v_req1) -> committed
+  v_res := public.get_onboarding_request_status(v_req1);
+  IF v_res->>'status' <> 'committed' OR (v_res->'restaurant'->>'id')::uuid <> v_rest1_id THEN
+    RAISE EXCEPTION 'FAIL [S13]: Expected committed for own active restaurant, got %', v_res;
+  END IF;
+
+  -- Own revoked membership (v_req2) -> unauthorized (ZERO restaurant details disclosed)
+  v_res := public.get_onboarding_request_status(v_req2);
+  IF v_res->>'status' <> 'unauthorized' OR (v_res ? 'restaurant') THEN
+    RAISE EXCEPTION 'FAIL [S13]: Expected unauthorized with no restaurant data, got %', v_res;
+  END IF;
+
+  -- Own deleted restaurant (v_req3) -> deleted
+  v_res := public.get_onboarding_request_status(v_req3);
+  IF v_res->>'status' <> 'deleted' OR (v_res ? 'restaurant') THEN
+    RAISE EXCEPTION 'FAIL [S13]: Expected deleted with no restaurant data, got %', v_res;
+  END IF;
+
+  -- Cross-account isolation: owner2 querying owner1's v_req1 -> not_found (zero disclosure!)
+  PERFORM set_config('request.jwt.claim.sub', v_owner2_id::text, true);
+  v_res := public.get_onboarding_request_status(v_req1);
+  IF v_res->>'status' <> 'not_found' OR (v_res ? 'restaurant') THEN
+    RAISE EXCEPTION 'FAIL [S13]: Cross-account status lookup leaked data: %', v_res;
+  END IF;
+
+  -- Anon denied EXECUTE on get_onboarding_request_status
+  RESET ROLE;
+  SET LOCAL ROLE anon;
+  v_blocked := false;
+  BEGIN
+    PERFORM public.get_onboarding_request_status(v_req1);
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL [S13]: anon EXECUTE on get_onboarding_request_status was not denied';
+  END IF;
+
   RESET ROLE;
 
-  RAISE NOTICE 'PASS [S1-S12]: All Migration 002 functional database security, quota, and idempotency tests passed.';
+  RAISE NOTICE 'PASS [S1-S13]: All Migration 002 functional database security, currency, quota, idempotency, and status RPC tests passed.';
 END;
 $$;
 

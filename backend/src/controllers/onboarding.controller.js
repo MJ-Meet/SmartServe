@@ -1,7 +1,13 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { sendSuccess } from '../utils/apiResponse.js';
-import { validateOnboardingPayload } from '../validators/onboarding.validator.js';
-import { onboardRestaurant } from '../services/onboarding.service.js';
+import {
+  validateOnboardingPayload,
+  validateOnboardingRequestId,
+} from '../validators/onboarding.validator.js';
+import {
+  getOnboardingRequestStatus,
+  onboardRestaurant,
+} from '../services/onboarding.service.js';
 
 /**
  * POST /api/restaurants/onboard
@@ -25,6 +31,26 @@ export const onboardRestaurantHandler = asyncHandler(async (req, res) => {
   return sendSuccess(res, {
     statusCode,
     message,
+    data: result,
+  });
+});
+
+/**
+ * GET /api/restaurants/onboard/:requestId/status
+ * Authenticated read-only status reconciliation for an interrupted onboarding request.
+ */
+export const getOnboardingRequestStatusHandler = asyncHandler(async (req, res) => {
+  const requestId = validateOnboardingRequestId(req.params.requestId);
+
+  const result = await getOnboardingRequestStatus({
+    authUser: req.authUser,
+    supabase: req.supabase,
+    requestId,
+  });
+
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'Onboarding request status retrieved',
     data: result,
   });
 });

@@ -232,6 +232,21 @@ test('O-E2E-1 & O-E2E-2: Full Register -> Mailpit Confirm -> Express Onboard -> 
   assert.equal(postMeJson.data.memberships.length, 1);
   assert.equal(postMeJson.data.memberships[0].restaurant.id, onboard1Json.data.restaurant.id);
 
+  // 6b. Read-only status lookup confirms req1 is committed & random UUID is not_found
+  const statusOk = await fetch(`${apiBaseUrl}/api/restaurants/onboard/${req1}/status`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(statusOk.status, 200);
+  const statusOkJson = await statusOk.json();
+  assert.equal(statusOkJson.data.status, 'committed');
+  assert.equal(statusOkJson.data.restaurant.id, onboard1Json.data.restaurant.id);
+
+  const statusMissing = await fetch(`${apiBaseUrl}/api/restaurants/onboard/${randomUUID()}/status`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(statusMissing.status, 200);
+  assert.equal((await statusMissing.json()).data.status, 'not_found');
+
   // 7. Idempotent retry with equivalent normalized payload -> 200 OK, same restaurant, 0 extra quota
   const replayRes = await fetch(`${apiBaseUrl}/api/restaurants/onboard`, {
     method: 'POST',

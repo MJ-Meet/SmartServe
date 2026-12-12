@@ -134,7 +134,7 @@ export function ProtectedRoute({
 
   const needsServerStatus = requireActiveProfile || requireMembership;
 
-  if (needsServerStatus && accountLoading) {
+  if (needsServerStatus && accountLoading && !accountStatus) {
     return <AuthLoadingScreen message="Verifying SmartServe account..." />;
   }
 
@@ -219,7 +219,7 @@ export function OnboardingEligibleRoute({ children }) {
     return <Navigate to="/reset-password" replace />;
   }
 
-  if (accountLoading) {
+  if (accountLoading && !account) {
     return <AuthLoadingScreen message="Checking onboarding eligibility..." />;
   }
 

@@ -131,7 +131,14 @@ export function AuthProvider({
 
   const refreshAccount = useCallback(
     async (explicitUserId = null) => {
-      const targetUserId = explicitUserId || activeUserIdRef.current;
+      const currentActiveUserId = activeUserIdRef.current;
+      // Never allow a stale caller (e.g. from User A after User B signed in or after logout)
+      // to abort or overwrite the currently active user's account verification.
+      if (explicitUserId && explicitUserId !== currentActiveUserId) {
+        return null;
+      }
+
+      const targetUserId = explicitUserId || currentActiveUserId;
       if (!targetUserId) {
         invalidatePendingAccountRequests();
         setAccount(null);

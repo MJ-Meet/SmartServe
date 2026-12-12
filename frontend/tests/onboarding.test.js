@@ -75,19 +75,21 @@ test('O1: Onboarding validation, slug generation, international fields, and cano
   );
   assert.ok(validateStep2({ contactEmail: 'bad-email' }).contactEmail);
 
-  // Step 3 defaults and bounds
+  // Step 3 defaults, bounds & supported-currency allow-list
   assert.deepEqual(
     validateStep3({ currency: 'INR', timezone: 'Asia/Kolkata', taxRatePercent: '0' }),
     {}
   );
   assert.ok(validateStep3({ currency: 'INVALID', timezone: 'Mars/Phobos', taxRatePercent: '120' }).currency);
+  assert.ok(validateStep3({ currency: 'ZZZ', timezone: 'Asia/Kolkata', taxRatePercent: '0' }).currency, 'Unsupported 3-letter currency must fail');
   assert.ok(validateStep3({ currency: 'USD', timezone: 'Mars/Phobos', taxRatePercent: '5' }).timezone);
   assert.ok(validateStep3({ currency: 'USD', timezone: 'UTC', taxRatePercent: '-1' }).taxRatePercent);
 
-  // Equivalent normalized inputs produce identical payload fingerprints
-  const fpA = computePayloadFingerprint(
+  // Equivalent normalized inputs produce identical cryptographic SHA-256 digests with ZERO raw PII
+  const fpA = await computePayloadFingerprint(
     buildNormalizedOnboardingRequest({
       ownerFullName: '  Aarav Mehta ',
+      ownerPhone: '+91 98765 43210',
       restaurantName: 'Saffron Hearth',
       slug: '  Saffron   Hearth ',
       contactEmail: 'INFO@SAFFRON.IN',
@@ -96,9 +98,10 @@ test('O1: Onboarding validation, slug generation, international fields, and cano
       taxRatePercent: '5',
     })
   );
-  const fpB = computePayloadFingerprint(
+  const fpB = await computePayloadFingerprint(
     buildNormalizedOnboardingRequest({
       ownerFullName: 'Aarav Mehta',
+      ownerPhone: '+91 98765 43210',
       restaurantName: 'Saffron Hearth',
       slug: 'saffron-hearth',
       contactEmail: 'info@saffron.in',
@@ -107,9 +110,24 @@ test('O1: Onboarding validation, slug generation, international fields, and cano
       taxRatePercent: '5.00',
     })
   );
+  const fpDifferent = await computePayloadFingerprint(
+    buildNormalizedOnboardingRequest({
+      ownerFullName: 'Aarav Mehta',
+      restaurantName: 'Different Restaurant',
+      slug: 'different-restaurant',
+      currency: 'INR',
+      timezone: 'Asia/Kolkata',
+      taxRatePercent: '5',
+    })
+  );
+  assert.match(fpA, /^[0-9a-f]{64}$/, 'Fingerprint must be a 64-char hex SHA-256 digest');
   assert.equal(fpA, fpB);
+  assert.notEqual(fpA, fpDifferent);
+  assert.equal(fpA.includes('Aarav'), false);
+  assert.equal(fpA.includes('Saffron'), false);
+  assert.equal(fpA.includes('98765'), false);
 
-  // Account-scoped pending state clears automatically on user mismatch
+  // Account-scoped pending state: legacy raw-JSON scrub, submitting->uncertain promotion, user isolation
   const store = new Map();
   const prevWindow = globalThis.window;
   globalThis.window = {
@@ -120,13 +138,39 @@ test('O1: Onboarding validation, slug generation, international fields, and cano
     },
   };
   try {
+    // Legacy raw JSON record -> PII scrubbed immediately while preserving requestId as uncertain
+    store.set(
+      PENDING_ONBOARDING_STORAGE_KEY,
+      JSON.stringify({
+        userId: 'user-A',
+        requestId: '11111111-1111-4111-8111-111111111111',
+        payloadFingerprint: '{"ownerFullName":"Aarav Mehta","ownerPhone":"+919876543210"}',
+        uncertainOutcome: false,
+      })
+    );
+    const migrated = readPendingOnboardingState('user-A');
+    assert.equal(migrated?.requestId, '11111111-1111-4111-8111-111111111111');
+    assert.equal(migrated?.state, 'uncertain');
+    assert.equal(migrated?.payloadFingerprint, null);
+    assert.equal(migrated?.legacyMigrated, true);
+    assert.equal(store.get(PENDING_ONBOARDING_STORAGE_KEY).includes('Aarav'), false);
+
+    // Interrupted `submitting` state restored as `uncertain`
     writePendingOnboardingState({
       userId: 'user-A',
       requestId: '11111111-1111-4111-8111-111111111111',
       payloadFingerprint: fpA,
-      uncertainOutcome: true,
+      state: 'submitting',
     });
-    assert.equal(readPendingOnboardingState('user-A')?.requestId, '11111111-1111-4111-8111-111111111111');
+    const restoredSubmitting = readPendingOnboardingState('user-A');
+    assert.equal(restoredSubmitting?.state, 'uncertain');
+    assert.equal(restoredSubmitting?.payloadFingerprint, fpA);
+
+    // Scoped clear for wrong user does NOT wipe user-A's record
+    clearPendingOnboardingState('user-B', '11111111-1111-4111-8111-111111111111');
+    assert.ok(store.has(PENDING_ONBOARDING_STORAGE_KEY));
+
+    // Reading as user-B clears mismatched record
     assert.equal(readPendingOnboardingState('user-B'), null, 'Mismatched user must clear pending state');
     assert.equal(store.has(PENDING_ONBOARDING_STORAGE_KEY), false);
     clearPendingOnboardingState();
@@ -195,6 +239,26 @@ test('O2: normalizeOnboardingError classifies definite rejections vs uncertain r
     response: { status: 409, data: { error: { code: 'CONCURRENT_MODIFICATION' } } },
   });
   assert.equal(conc409.outcome, 'uncertain');
+
+  // Idempotency conflict proves the request_id was already associated with another payload -> uncertain!
+  const idemConflict = normalizeOnboardingError({
+    status: 409,
+    code: 'IDEMPOTENCY_KEY_CONFLICT',
+  });
+  assert.equal(idemConflict.outcome, 'uncertain');
+
+  // 401 or 429 during retry of an earlier uncertain submission MUST remain uncertain!
+  const retry401 = normalizeOnboardingError(
+    { status: 401, code: 'UNAUTHORIZED' },
+    { wasUncertain: true }
+  );
+  assert.equal(retry401.outcome, 'uncertain');
+
+  const retry429 = normalizeOnboardingError(
+    { status: 429, code: 'ONBOARDING_RATE_LIMITED', retryAfterSeconds: 60 },
+    { wasUncertain: true }
+  );
+  assert.equal(retry429.outcome, 'uncertain');
 });
 
 test('O3: OnboardingEligibleRoute enforces eligibility and OnboardingSuccessPage never fabricates restaurants', async () => {
@@ -242,6 +306,24 @@ test('O3: OnboardingEligibleRoute enforces eligibility and OnboardingSuccessPage
     signOut: async () => {},
   });
   assert.match(eligibleHtml, /ONBOARDING_WIZARD_VISIBLE/);
+
+  // Background refreshAccount() while account is already loaded MUST keep OnboardingPage mounted
+  const bgRefreshHtml = renderGuard({
+    initialized: true,
+    isAuthenticated: true,
+    isRecoverySession: false,
+    accountLoading: true,
+    accountError: null,
+    accountStatus: 'profile_missing',
+    account: { authUser: { id: 'u1', email: 'a@b.com', emailConfirmed: true } },
+    refreshAccount: () => {},
+    signOut: async () => {},
+  });
+  assert.match(
+    bgRefreshHtml,
+    /ONBOARDING_WIZARD_VISIBLE/,
+    'Background accountLoading revalidation must not unmount OnboardingPage'
+  );
 
   // Unconfirmed email -> blocked
   const unconfHtml = renderGuard({

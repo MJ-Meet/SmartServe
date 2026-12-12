@@ -101,7 +101,7 @@ BEGIN
 
   v_blocked := false;
   BEGIN
-    PERFORM public.onboard_restaurant_owner('Anon', 'Anon Cafe', 'anon-cafe');
+    PERFORM public.onboard_restaurant_owner(gen_random_uuid(), 'Anon', 'Anon Cafe', 'anon-cafe');
   EXCEPTION WHEN SQLSTATE '42501' THEN v_blocked := true;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL [T1]: anon EXECUTE on onboard_restaurant_owner was not denied'; END IF;
@@ -125,7 +125,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_unconfirmed_id)::text, true);
   v_blocked := false;
   BEGIN
-    PERFORM public.onboard_restaurant_owner('Una Unconfirmed', 'Unconf Cafe', 'unconf-cafe');
+    PERFORM public.onboard_restaurant_owner(gen_random_uuid(), 'Una Unconfirmed', 'Unconf Cafe', 'unconf-cafe');
   EXCEPTION WHEN SQLSTATE '42501' THEN v_blocked := true;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL [T2a]: unconfirmed user was allowed to onboard'; END IF;
@@ -135,7 +135,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_banned_id)::text, true);
   v_blocked := false;
   BEGIN
-    PERFORM public.onboard_restaurant_owner('Ben Banned', 'Banned Cafe', 'banned-cafe');
+    PERFORM public.onboard_restaurant_owner(gen_random_uuid(), 'Ben Banned', 'Banned Cafe', 'banned-cafe');
   EXCEPTION WHEN SQLSTATE '42501' THEN v_blocked := true;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL [T2b]: banned user was allowed to onboard'; END IF;
@@ -145,7 +145,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_deactivated_id)::text, true);
   v_blocked := false;
   BEGIN
-    PERFORM public.onboard_restaurant_owner('Dora Deactivated', 'Deact Cafe', 'deact-cafe');
+    PERFORM public.onboard_restaurant_owner(gen_random_uuid(), 'Dora Deactivated', 'Deact Cafe', 'deact-cafe');
   EXCEPTION WHEN SQLSTATE '42501' THEN v_blocked := true;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL [T2c]: deactivated profile was allowed to onboard'; END IF;
@@ -158,6 +158,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner_a1_id)::text, true);
 
   v_res := public.onboard_restaurant_owner(
+    p_request_id      => gen_random_uuid(),
     p_full_name       => 'Aarav Owner A1',
     p_restaurant_name => 'Alpha Bistro',
     p_slug            => 'alpha-bistro',
@@ -174,7 +175,7 @@ BEGIN
 
   v_blocked := false;
   BEGIN
-    PERFORM public.onboard_restaurant_owner('Bina Owner B', 'Duplicate Alpha', 'alpha-bistro');
+    PERFORM public.onboard_restaurant_owner(gen_random_uuid(), 'Bina Owner B', 'Duplicate Alpha', 'alpha-bistro');
   EXCEPTION WHEN SQLSTATE '23505' THEN v_blocked := true;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL [T3b]: duplicate slug did not raise 23505'; END IF;
@@ -189,7 +190,7 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_owner_b_id::text, true);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner_b_id)::text, true);
 
-  v_res := public.onboard_restaurant_owner('Bina Owner B', 'Beta Kitchen', 'beta-kitchen', '+919800000006');
+  v_res := public.onboard_restaurant_owner(gen_random_uuid(), 'Bina Owner B', 'Beta Kitchen', 'beta-kitchen', '+919800000006');
   v_rest_b_id := (v_res -> 'restaurant' ->> 'id')::uuid;
 
   -- ==========================================================================

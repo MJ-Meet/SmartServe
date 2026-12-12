@@ -145,3 +145,68 @@ export const onboardRestaurant = async ({ authUser, supabase, payload }) => {
       : null,
   };
 };
+
+/**
+ * Authenticated read-only lookup of a prior onboarding request_id for the
+ * calling user ONLY (derived from auth.uid() inside PostgreSQL).
+ *
+ * Note: `status === 'not_found'` means no committed record was found; it does
+ * not prove that a concurrent transaction is not still in flight.
+ */
+export const getOnboardingRequestStatus = async ({ authUser, supabase, requestId }) => {
+  if (!authUser?.id) {
+    throw new AppError('Authentication required', 401, 'UNAUTHORIZED');
+  }
+
+  if (!authUser.email_confirmed_at) {
+    throw new AppError(
+      'Please confirm your email address before checking onboarding status.',
+      403,
+      'UNCONFIRMED_EMAIL'
+    );
+  }
+
+  let rpcResult;
+  try {
+    rpcResult = await supabase.rpc('get_onboarding_request_status', {
+      p_request_id: requestId,
+    });
+  } catch (networkErr) {
+    const err = new AppError(
+      'SmartServe is temporarily unable to verify request status. Please try again.',
+      503,
+      'SERVICE_UNAVAILABLE'
+    );
+    err.cause = networkErr;
+    throw err;
+  }
+
+  const { data, error } = rpcResult;
+  if (error) {
+    const pgCode = typeof error.code === 'string' ? error.code : '';
+    if (
+      pgCode.startsWith('08') ||
+      pgCode === '57P01' ||
+      pgCode === '57P02' ||
+      pgCode === '57P03' ||
+      pgCode === '53300'
+    ) {
+      throw new AppError(
+        'SmartServe is temporarily unable to verify request status. Please try again.',
+        503,
+        'SERVICE_UNAVAILABLE'
+      );
+    }
+    throw error;
+  }
+
+  if (!data || typeof data !== 'object' || typeof data.status !== 'string') {
+    throw new AppError(
+      'Onboarding status check returned an incomplete response',
+      502,
+      'UPSTREAM_INVALID_RESPONSE'
+    );
+  }
+
+  return data;
+};

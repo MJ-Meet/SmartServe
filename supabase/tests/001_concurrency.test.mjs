@@ -26,6 +26,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -367,8 +368,8 @@ test('C8: Concurrent first-time onboard_restaurant_owner() for same account leav
   const [r1, r2] = await runSynchronizedPair(
     nextBarrier++,
     'READ COMMITTED',
-    `${authAs(FIXTURE.ONBOARD_USER)} SELECT public.onboard_restaurant_owner('First Owner', 'Conc Onboard One', 'conc-onboard-one');`,
-    `${authAs(FIXTURE.ONBOARD_USER)} SELECT public.onboard_restaurant_owner('First Owner', 'Conc Onboard Two', 'conc-onboard-two');`
+    `${authAs(FIXTURE.ONBOARD_USER)} SELECT public.onboard_restaurant_owner('${randomUUID()}', 'First Owner', 'Conc Onboard One', 'conc-onboard-one');`,
+    `${authAs(FIXTURE.ONBOARD_USER)} SELECT public.onboard_restaurant_owner('${randomUUID()}', 'First Owner', 'Conc Onboard Two', 'conc-onboard-two');`
   );
   const successes = [r1, r2].filter((r) => r.code === 0).length;
   assert.ok(successes >= 1, `At least one onboarding call should succeed: r1=${JSON.stringify(r1)} r2=${JSON.stringify(r2)}`);

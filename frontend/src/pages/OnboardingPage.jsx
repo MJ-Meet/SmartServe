@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -12,6 +12,7 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
+  SearchCheck,
   ShieldCheck,
   SlidersHorizontal,
   Store,
@@ -22,10 +23,12 @@ import { Badge } from '../components/common/Badge';
 import { FormField } from '../components/auth/FormField';
 import { AuthAlert } from '../components/auth/AuthAlert';
 import { useAuth } from '../context/AuthContext';
+import { extractSessionBinding } from '../utils/authValidation';
 import {
   CURRENCY_OPTIONS,
   COUNTRY_SUGGESTIONS,
   DEFAULT_ONBOARDING_VALUES,
+  SUBMISSION_STATES,
   TIMEZONE_OPTIONS,
   buildNormalizedOnboardingRequest,
   clearPendingOnboardingState,
@@ -41,6 +44,8 @@ import {
   writePendingOnboardingState,
 } from '../utils/onboardingValidation';
 import {
+  fetchOnboardingRequestStatus,
+  isRequestAbortedError,
   normalizeOnboardingError,
   submitRestaurantOnboarding,
 } from '../services/onboardingService';
@@ -77,15 +82,23 @@ function OptionalTag({ label = 'Optional' }) {
   return <span className="text-xs font-normal text-ink-secondary">{label}</span>;
 }
 
-export function OnboardingPage() {
-  const { user, profile, memberships, refreshAccount } = useAuth();
+export function OnboardingPage({
+  submitOnboardingOverride = null,
+  checkStatusOverride = null,
+}) {
+  const { user, session, profile, memberships, refreshAccount } = useAuth();
   const navigate = useNavigate();
 
+  const submitFn = submitOnboardingOverride || submitRestaurantOnboarding;
+  const checkStatusFn = checkStatusOverride || fetchOnboardingRequestStatus;
+
   const currentUserId = user?.id || null;
+  const currentSessionId = extractSessionBinding(session)?.sessionId || null;
   const authoritativeName = profile?.fullName || '';
-  const metadataNameHint = typeof user?.user_metadata?.full_name === 'string'
-    ? user.user_metadata.full_name.trim()
-    : '';
+  const metadataNameHint =
+    typeof user?.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name.trim()
+      : '';
   const initialOwnerName = authoritativeName || metadataNameHint;
   const initialOwnerPhone = profile?.phone || '';
 
@@ -97,21 +110,82 @@ export function OnboardingPage() {
   }));
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
-  const [submitting, setSubmitting] = useState(false);
+  const [submissionState, setSubmissionState] = useState(() => {
+    const restored = readPendingOnboardingState(currentUserId);
+    if (!restored) return SUBMISSION_STATES.IDLE;
+    return restored.state === SUBMISSION_STATES.CONFIRMED_SUCCESS
+      ? SUBMISSION_STATES.CONFIRMED_SUCCESS
+      : SUBMISSION_STATES.UNCERTAIN;
+  });
   const [submitError, setSubmitError] = useState(null);
+  const [reconcileNotice, setReconcileNotice] = useState('');
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [retryingAccountSync, setRetryingAccountSync] = useState(false);
   const [pendingRequest, setPendingRequest] = useState(() =>
     readPendingOnboardingState(currentUserId)
   );
+  const [currentFingerprint, setCurrentFingerprint] = useState(null);
+  const [createdResult, setCreatedResult] = useState(() => {
+    const restored = readPendingOnboardingState(currentUserId);
+    return restored?.state === SUBMISSION_STATES.CONFIRMED_SUCCESS && restored.createdRestaurantId
+      ? { restaurantId: restored.createdRestaurantId, idempotentReplay: false, quota: null }
+      : null;
+  });
 
-  // Synchronous guard against rapid double-clicks or keyboard Enter double-submits
+  // Identity, session, generation, and AbortController guards against stale async completions
+  const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
-  const prefilledForUserRef = useRef(currentUserId);
+  const operationGenRef = useRef(0);
+  const abortControllerRef = useRef(null);
+  const activeIdentityRef = useRef({ userId: currentUserId, sessionId: currentSessionId });
+  const prefilledForIdentityRef = useRef({ userId: currentUserId, sessionId: currentSessionId });
   const stepHeadingRef = useRef(null);
 
-  // Reset form & pending state cleanly if authenticated user identity changes
+  activeIdentityRef.current = { userId: currentUserId, sessionId: currentSessionId };
+
+  const isOperationCurrent = useCallback(
+    (opGen, initiatingUserId, initiatingSessionId) =>
+      mountedRef.current &&
+      operationGenRef.current === opGen &&
+      activeIdentityRef.current.userId === initiatingUserId &&
+      activeIdentityRef.current.sessionId === initiatingSessionId,
+    []
+  );
+
+  const abortActiveNetworkRequest = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
+
+  // Unmount cleanup: invalidate in-flight callbacks & abort HTTP (note: aborting HTTP does NOT
+  // guarantee DB rollback, so sessionStorage intentionally retains `submitting` -> promoted to
+  // `uncertain` on next mount!)
   useEffect(() => {
-    if (prefilledForUserRef.current !== currentUserId) {
-      prefilledForUserRef.current = currentUserId;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operationGenRef.current += 1;
+      abortActiveNetworkRequest();
+      inFlightRef.current = false;
+    };
+  }, [abortActiveNetworkRequest]);
+
+  // Reset component state and abort obsolete operations whenever authenticated user OR session changes
+  useEffect(() => {
+    const prev = prefilledForIdentityRef.current;
+    const identityChanged =
+      prev.userId !== currentUserId ||
+      (prev.sessionId && currentSessionId && prev.sessionId !== currentSessionId);
+
+    if (identityChanged) {
+      operationGenRef.current += 1;
+      abortActiveNetworkRequest();
+      inFlightRef.current = false;
+      prefilledForIdentityRef.current = { userId: currentUserId, sessionId: currentSessionId };
+
+      const restored = readPendingOnboardingState(currentUserId);
       setStep(1);
       setValues({
         ...DEFAULT_ONBOARDING_VALUES,
@@ -121,34 +195,80 @@ export function OnboardingPage() {
       setSlugManuallyEdited(false);
       setFieldErrors({});
       setSubmitError(null);
-      setPendingRequest(readPendingOnboardingState(currentUserId));
+      setReconcileNotice('');
+      setCheckingStatus(false);
+      setRetryingAccountSync(false);
+      setPendingRequest(restored);
+      setSubmissionState(
+        !restored
+          ? SUBMISSION_STATES.IDLE
+          : restored.state === SUBMISSION_STATES.CONFIRMED_SUCCESS
+            ? SUBMISSION_STATES.CONFIRMED_SUCCESS
+            : SUBMISSION_STATES.UNCERTAIN
+      );
+      setCreatedResult(
+        restored?.state === SUBMISSION_STATES.CONFIRMED_SUCCESS && restored.createdRestaurantId
+          ? { restaurantId: restored.createdRestaurantId, idempotentReplay: false, quota: null }
+          : null
+      );
       return;
     }
 
-    // Hydrate owner full name/phone once authoritative profile finishes loading (without overwriting user edits)
-    setValues((prev) => {
-      const next = { ...prev };
+    prefilledForIdentityRef.current = { userId: currentUserId, sessionId: currentSessionId };
+
+    // Hydrate owner full name/phone once authoritative profile finishes loading (without overwriting edits)
+    setValues((prevVals) => {
+      const next = { ...prevVals };
       let changed = false;
-      if (!prev.ownerFullName && initialOwnerName) {
+      if (!prevVals.ownerFullName && initialOwnerName) {
         next.ownerFullName = initialOwnerName;
         changed = true;
       }
-      if (!prev.ownerPhone && initialOwnerPhone) {
+      if (!prevVals.ownerPhone && initialOwnerPhone) {
         next.ownerPhone = initialOwnerPhone;
         changed = true;
       }
-      return changed ? next : prev;
+      return changed ? next : prevVals;
     });
-  }, [currentUserId, initialOwnerName, initialOwnerPhone]);
+  }, [
+    currentUserId,
+    currentSessionId,
+    initialOwnerName,
+    initialOwnerPhone,
+    abortActiveNetworkRequest,
+  ]);
 
   const normalizedPreview = useMemo(() => buildNormalizedOnboardingRequest(values), [values]);
-  const currentFingerprint = useMemo(
-    () => computePayloadFingerprint(normalizedPreview),
-    [normalizedPreview]
-  );
 
-  const hasMatchingUncertainRetry = Boolean(
-    pendingRequest?.uncertainOutcome && pendingRequest.payloadFingerprint === currentFingerprint
+  // Asynchronously compute SHA-256 digest of the current normalized form payload
+  useEffect(() => {
+    let active = true;
+    computePayloadFingerprint(normalizedPreview)
+      .then((digest) => {
+        if (active) setCurrentFingerprint(digest);
+      })
+      .catch(() => {
+        if (active) setCurrentFingerprint(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [normalizedPreview]);
+
+  const submitting = submissionState === SUBMISSION_STATES.SUBMITTING;
+  const hasUnresolvedSubmission = Boolean(
+    pendingRequest &&
+      pendingRequest.userId === currentUserId &&
+      submissionState === SUBMISSION_STATES.UNCERTAIN
+  );
+  const hasPayloadMismatch = Boolean(
+    hasUnresolvedSubmission &&
+      pendingRequest.payloadFingerprint &&
+      currentFingerprint &&
+      pendingRequest.payloadFingerprint !== currentFingerprint
+  );
+  const hasAwaitingAccountSync = Boolean(
+    submissionState === SUBMISSION_STATES.CONFIRMED_SUCCESS && createdResult?.restaurantId
   );
 
   const updateField = (field, rawValue) => {
@@ -172,8 +292,9 @@ export function OnboardingPage() {
       return next;
     });
 
-    if (submitError?.outcome === 'definite_rejection') {
+    if (submissionState === SUBMISSION_STATES.CONFIRMED_REJECTED) {
       setSubmitError(null);
+      setSubmissionState(SUBMISSION_STATES.IDLE);
     }
   };
 
@@ -206,7 +327,7 @@ export function OnboardingPage() {
   };
 
   const goToStep = (targetStep) => {
-    if (submitting) return;
+    if (submitting || checkingStatus) return;
     if (targetStep < step) {
       setStep(targetStep);
       focusStepHeading();
@@ -247,15 +368,183 @@ export function OnboardingPage() {
     }
   };
 
-  const handleDiscardUncertainRequest = () => {
-    clearPendingOnboardingState();
-    setPendingRequest(null);
-    setSubmitError(null);
+  const completeAndNavigateToSuccess = useCallback(
+    async ({ restaurantId, requestId, idempotentReplay, quota, opGen, initUserId, initSessionId }) => {
+      setRetryingAccountSync(true);
+      try {
+        const refreshed = await refreshAccount(initUserId);
+        if (!isOperationCurrent(opGen, initUserId, initSessionId)) {
+          return;
+        }
+
+        const verifiedInMe = Boolean(
+          refreshed &&
+            refreshed.authUser?.id === initUserId &&
+            Array.isArray(refreshed.memberships) &&
+            refreshed.memberships.some(
+              (m) => m.restaurantId === restaurantId || m.restaurant?.id === restaurantId
+            )
+        );
+
+        if (!verifiedInMe) {
+          // Provisioning succeeded on the server, but GET /api/me refresh failed or lagged.
+          // Preserve requestId & createdRestaurantId so the user can retry account verification
+          // without ever re-submitting POST /api/restaurants/onboard!
+          const syncedPending = {
+            userId: initUserId,
+            requestId,
+            payloadFingerprint: pendingRequest?.payloadFingerprint || null,
+            state: SUBMISSION_STATES.CONFIRMED_SUCCESS,
+            createdRestaurantId: restaurantId,
+            legacyMigrated: false,
+          };
+          writePendingOnboardingState(syncedPending);
+          setPendingRequest(syncedPending);
+          setCreatedResult({ restaurantId, idempotentReplay, quota });
+          setSubmissionState(SUBMISSION_STATES.CONFIRMED_SUCCESS);
+          setSubmitError({
+            outcome: 'account_sync_failed',
+            code: 'ACCOUNT_REFRESH_FAILED',
+            message:
+              'Your restaurant workspace was created, but SmartServe could not refresh your account status yet. Click "Retry account verification" to continue without creating a duplicate.',
+          });
+          return;
+        }
+
+        clearPendingOnboardingState(initUserId, requestId);
+        setPendingRequest(null);
+        setCreatedResult(null);
+        setSubmissionState(SUBMISSION_STATES.IDLE);
+
+        navigate(
+          restaurantId
+            ? `/onboarding/success?restaurantId=${encodeURIComponent(restaurantId)}`
+            : '/onboarding/success',
+          {
+            replace: true,
+            state: {
+              createdRestaurantId: restaurantId || null,
+              idempotentReplay: Boolean(idempotentReplay),
+              quota: quota || null,
+            },
+          }
+        );
+      } finally {
+        if (isOperationCurrent(opGen, initUserId, initSessionId)) {
+          setRetryingAccountSync(false);
+        }
+      }
+    },
+    [isOperationCurrent, navigate, pendingRequest?.payloadFingerprint, refreshAccount]
+  );
+
+  const handleRetryAccountSync = async () => {
+    if (!createdResult?.restaurantId || !currentUserId || retryingAccountSync) return;
+    operationGenRef.current += 1;
+    const opGen = operationGenRef.current;
+    await completeAndNavigateToSuccess({
+      restaurantId: createdResult.restaurantId,
+      requestId: pendingRequest?.requestId || null,
+      idempotentReplay: createdResult.idempotentReplay,
+      quota: createdResult.quota,
+      opGen,
+      initUserId: currentUserId,
+      initSessionId: currentSessionId,
+    });
   };
 
-  const handleSubmit = async (e, { forceFreshRequestId = false } = {}) => {
+  const handleCheckPendingStatus = async () => {
+    if (!pendingRequest?.requestId || !currentUserId || checkingStatus || submitting) return;
+
+    operationGenRef.current += 1;
+    const opGen = operationGenRef.current;
+    const initUserId = currentUserId;
+    const initSessionId = currentSessionId;
+    const targetRequestId = pendingRequest.requestId;
+
+    abortActiveNetworkRequest();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setCheckingStatus(true);
+    setReconcileNotice('');
+
+    try {
+      const statusData = await checkStatusFn(targetRequestId, { signal: controller.signal });
+      if (!isOperationCurrent(opGen, initUserId, initSessionId)) {
+        return;
+      }
+
+      if (statusData?.status === 'committed' && statusData.restaurant?.id) {
+        setSubmitError(null);
+        await completeAndNavigateToSuccess({
+          restaurantId: statusData.restaurant.id,
+          requestId: targetRequestId,
+          idempotentReplay: true,
+          quota: null,
+          opGen,
+          initUserId,
+          initSessionId,
+        });
+        return;
+      }
+
+      if (statusData?.status === 'deleted') {
+        setReconcileNotice(
+          'Server status: the restaurant created by this earlier request no longer exists. You may discard this request and start a fresh submission.'
+        );
+        return;
+      }
+
+      if (statusData?.status === 'unauthorized') {
+        setReconcileNotice(
+          'Server status: you no longer have active membership access to the restaurant from this earlier request. Discard this request to start fresh.'
+        );
+        return;
+      }
+
+      // `not_found`: explicitly honest — a concurrent transaction may still be in flight!
+      setReconcileNotice(
+        'Server status: no committed restaurant record was found for this request yet. Note that a slow request could still be in flight — you can retry safely with the same request ID or explicitly discard it to start fresh.'
+      );
+    } catch (err) {
+      if (isRequestAbortedError(err) || !isOperationCurrent(opGen, initUserId, initSessionId)) {
+        return;
+      }
+      setReconcileNotice(
+        'Could not check the previous request status due to a temporary error. Your pending request ID has been preserved.'
+      );
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (isOperationCurrent(opGen, initUserId, initSessionId)) {
+        setCheckingStatus(false);
+      }
+    }
+  };
+
+  const handleDiscardUncertainRequest = () => {
+    if (submitting || checkingStatus) return;
+    if (currentUserId && pendingRequest?.requestId) {
+      clearPendingOnboardingState(currentUserId, pendingRequest.requestId);
+    }
+    setPendingRequest(null);
+    setCreatedResult(null);
+    setSubmitError(null);
+    setReconcileNotice('');
+    setSubmissionState(SUBMISSION_STATES.IDLE);
+  };
+
+  const handleSubmit = async (e, { sameRequestRetry = false } = {}) => {
     if (e?.preventDefault) e.preventDefault();
-    if (inFlightRef.current || submitting || !currentUserId) return;
+    if (inFlightRef.current || submitting || checkingStatus || !currentUserId) return;
+
+    // If provisioning already succeeded and only account verification failed, retry /api/me only!
+    if (hasAwaitingAccountSync) {
+      await handleRetryAccountSync();
+      return;
+    }
 
     const allErrors = validateAllOnboardingSteps(values);
     if (Object.keys(allErrors).length > 0) {
@@ -279,89 +568,134 @@ export function OnboardingPage() {
       return;
     }
 
-    // Reuse existing requestId whenever the normalized payload matches an active or
-    // uncertain request for this authenticated user; generate a fresh UUID otherwise.
-    let activeRequestId;
-    if (
-      !forceFreshRequestId &&
-      pendingRequest &&
-      pendingRequest.userId === currentUserId &&
-      pendingRequest.payloadFingerprint === currentFingerprint
-    ) {
-      activeRequestId = pendingRequest.requestId;
-    } else {
-      activeRequestId = generateIdempotencyKey();
-    }
-
-    const nextPending = {
-      userId: currentUserId,
-      requestId: activeRequestId,
-      payloadFingerprint: currentFingerprint,
-      uncertainOutcome: false,
-    };
-    writePendingOnboardingState(nextPending);
-    setPendingRequest(nextPending);
-
+    // Lock synchronously BEFORE awaiting async SHA-256 calculation to prevent submission races
     inFlightRef.current = true;
-    setSubmitting(true);
-    setSubmitError(null);
-    setFieldErrors({});
+    operationGenRef.current += 1;
+    const opGen = operationGenRef.current;
+    const initUserId = currentUserId;
+    const initSessionId = currentSessionId;
+    const wasUncertain = submissionState === SUBMISSION_STATES.UNCERTAIN || hasUnresolvedSubmission;
 
     try {
-      const created = await submitRestaurantOnboarding(normalizedPreview, {
+      const freshDigest = await computePayloadFingerprint(normalizedPreview);
+      if (!isOperationCurrent(opGen, initUserId, initSessionId)) {
+        return;
+      }
+
+      const existingPending =
+        pendingRequest && pendingRequest.userId === initUserId ? pendingRequest : null;
+
+      // Guard: NEVER silently generate a new requestId while an earlier request is unresolved!
+      if (existingPending && wasUncertain) {
+        const mismatch =
+          Boolean(existingPending.payloadFingerprint) &&
+          existingPending.payloadFingerprint !== freshDigest;
+
+        if (mismatch) {
+          setSubmitError({
+            outcome: 'uncertain',
+            code: 'PENDING_PAYLOAD_CHANGED',
+            message: sameRequestRetry
+              ? 'Your form details no longer match the original unresolved submission. Restore your original details to retry safely with the same request ID, check its status on the server, or explicitly discard it to start fresh.'
+              : 'An earlier onboarding submission is still unresolved. Check its status first or explicitly discard it before submitting changed details, so you do not accidentally create a duplicate restaurant.',
+          });
+          setSubmissionState(SUBMISSION_STATES.UNCERTAIN);
+          return;
+        }
+      }
+
+      // Same-request retry MUST strictly reuse the original requestId
+      const activeRequestId =
+        existingPending && (wasUncertain || sameRequestRetry)
+          ? existingPending.requestId
+          : generateIdempotencyKey();
+
+      // Persist `submitting` state with SHA-256 digest BEFORE dispatching the network request
+      const inFlightPending = {
+        userId: initUserId,
         requestId: activeRequestId,
+        payloadFingerprint: freshDigest,
+        state: SUBMISSION_STATES.SUBMITTING,
+        createdRestaurantId: null,
+        legacyMigrated: false,
+      };
+      writePendingOnboardingState(inFlightPending);
+      setPendingRequest(inFlightPending);
+      setSubmissionState(SUBMISSION_STATES.SUBMITTING);
+      setSubmitError(null);
+      setReconcileNotice('');
+      setFieldErrors({});
+
+      abortActiveNetworkRequest();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const created = await submitFn(normalizedPreview, {
+        requestId: activeRequestId,
+        signal: controller.signal,
       });
 
-      clearPendingOnboardingState();
-      setPendingRequest(null);
+      if (!isOperationCurrent(opGen, initUserId, initSessionId)) {
+        return;
+      }
 
-      // Refresh authoritative GET /api/me before entering the verified success view
-      await refreshAccount(currentUserId);
-
-      const createdId = created.restaurant?.id;
-      navigate(
-        createdId
-          ? `/onboarding/success?restaurantId=${encodeURIComponent(createdId)}`
-          : '/onboarding/success',
-        {
-          replace: true,
-          state: {
-            createdRestaurantId: createdId || null,
-            idempotentReplay: Boolean(created.idempotentReplay),
-            quota: created.quota || null,
-          },
-        }
-      );
+      const createdId = created.restaurant?.id || null;
+      await completeAndNavigateToSuccess({
+        restaurantId: createdId,
+        requestId: activeRequestId,
+        idempotentReplay: Boolean(created.idempotentReplay),
+        quota: created.quota || null,
+        opGen,
+        initUserId,
+        initSessionId,
+      });
     } catch (err) {
-      const normalized = normalizeOnboardingError(err);
+      if (isRequestAbortedError(err) || !isOperationCurrent(opGen, initUserId, initSessionId)) {
+        return;
+      }
+
+      const normalized = normalizeOnboardingError(err, { wasUncertain });
       setSubmitError(normalized);
 
       if (normalized.fieldErrors) {
         setFieldErrors(normalized.fieldErrors);
-        if (normalized.fieldErrors.slug || normalized.fieldErrors.ownerFullName || normalized.fieldErrors.restaurantName) {
+        if (
+          normalized.fieldErrors.slug ||
+          normalized.fieldErrors.ownerFullName ||
+          normalized.fieldErrors.restaurantName
+        ) {
           setStep(1);
           focusStepHeading();
         }
       }
 
       if (normalized.outcome === 'uncertain') {
-        // Preserve the EXACT same requestId so retry recovers cleanly without duplicates
-        const uncertainState = {
-          userId: currentUserId,
-          requestId: activeRequestId,
-          payloadFingerprint: currentFingerprint,
-          uncertainOutcome: true,
+        const currentStored = readPendingOnboardingState(initUserId);
+        const retainedRequestId =
+          currentStored?.requestId || pendingRequest?.requestId || generateIdempotencyKey();
+        const retainedFingerprint = currentStored?.payloadFingerprint || currentFingerprint;
+        const uncertainPending = {
+          userId: initUserId,
+          requestId: retainedRequestId,
+          payloadFingerprint: retainedFingerprint,
+          state: SUBMISSION_STATES.UNCERTAIN,
+          createdRestaurantId: null,
+          legacyMigrated: false,
         };
-        writePendingOnboardingState(uncertainState);
-        setPendingRequest(uncertainState);
+        writePendingOnboardingState(uncertainPending);
+        setPendingRequest(uncertainPending);
+        setSubmissionState(SUBMISSION_STATES.UNCERTAIN);
       } else {
-        // Definite server rejection -> safe to release pending key so edited retries get a clean UUID
-        clearPendingOnboardingState();
+        // Definite rejection on a FRESH (non-uncertain) submission -> safe to release pending key
+        clearPendingOnboardingState(initUserId, pendingRequest?.requestId || null);
         setPendingRequest(null);
+        setSubmissionState(SUBMISSION_STATES.CONFIRMED_REJECTED);
       }
     } finally {
-      inFlightRef.current = false;
-      setSubmitting(false);
+      abortControllerRef.current = null;
+      if (operationGenRef.current === opGen) {
+        inFlightRef.current = false;
+      }
     }
   };
 
@@ -413,7 +747,7 @@ export function OnboardingPage() {
                     <button
                       type="button"
                       onClick={() => goToStep(item.id)}
-                      disabled={submitting}
+                      disabled={submitting || checkingStatus}
                       aria-current={isActive ? 'step' : undefined}
                       className={cn(
                         'flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors',
@@ -473,52 +807,114 @@ export function OnboardingPage() {
                 <p className="mt-1 text-sm text-ink-secondary">{activeStepMeta.description}</p>
               </div>
 
-              {submitError && (
-                <div className="mt-5 space-y-3">
-                  <AuthAlert
-                    tone={submitError.outcome === 'uncertain' ? 'warning' : 'error'}
-                    title={
-                      submitError.outcome === 'uncertain'
-                        ? 'Submission outcome unconfirmed'
-                        : 'Could not create restaurant'
-                    }
-                  >
-                    <p>{submitError.message}</p>
-                    {submitError.outcome === 'uncertain' && (
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={(ev) => handleSubmit(ev, { forceFreshRequestId: false })}
-                          disabled={submitting}
-                        >
+              {/* Confirmed Creation + Account Sync Retry Banner */}
+              {hasAwaitingAccountSync && (
+                <div className="mt-5">
+                  <AuthAlert tone="warning" title="Workspace created — confirming account status">
+                    <p>
+                      {submitError?.message ||
+                        'Your restaurant workspace was created, but SmartServe could not refresh your account memberships yet.'}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleRetryAccountSync}
+                        disabled={retryingAccountSync}
+                      >
+                        {retryingAccountSync ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
                           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                          Retry safely (same request)
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={handleDiscardUncertainRequest}
-                          disabled={submitting}
-                        >
-                          Discard &amp; start fresh
-                        </Button>
-                      </div>
-                    )}
+                        )}
+                        Retry account verification
+                      </Button>
+                      <Button as={Link} to="/account" variant="secondary" size="sm">
+                        Go to account
+                      </Button>
+                    </div>
                   </AuthAlert>
                 </div>
               )}
 
-              {hasMatchingUncertainRetry && !submitError && (
-                <div className="mt-5">
-                  <AuthAlert tone="warning" title="Pending submission detected">
-                    A previous attempt with these exact details could not be confirmed. Submitting
-                    again will reuse the same request identifier so SmartServe recovers safely
-                    without creating a duplicate restaurant.
+              {/* Uncertain / Interrupted Submission Recovery Banner */}
+              {hasUnresolvedSubmission && !hasAwaitingAccountSync && (
+                <div className="mt-5 space-y-3">
+                  <AuthAlert
+                    tone="warning"
+                    title={
+                      hasPayloadMismatch
+                        ? 'Unresolved earlier submission — form details changed'
+                        : 'Unresolved onboarding submission'
+                    }
+                  >
+                    <p>
+                      {submitError?.message ||
+                        (pendingRequest?.legacyMigrated
+                          ? 'An earlier onboarding submission from this browser session could not be confirmed. Check its status on the server before starting fresh so you do not create a duplicate restaurant.'
+                          : 'A previous onboarding submission was interrupted or could not be confirmed. Check its status or retry safely with the same request ID so SmartServe does not create a duplicate restaurant.')}
+                    </p>
+                    {reconcileNotice && (
+                      <p className="mt-2 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink">
+                        {reconcileNotice}
+                      </p>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {!hasPayloadMismatch && !pendingRequest?.legacyMigrated && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={(ev) => handleSubmit(ev, { sameRequestRetry: true })}
+                          disabled={submitting || checkingStatus}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          Retry safely (same request)
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant={hasPayloadMismatch || pendingRequest?.legacyMigrated ? 'primary' : 'secondary'}
+                        size="sm"
+                        onClick={handleCheckPendingStatus}
+                        disabled={submitting || checkingStatus}
+                      >
+                        {checkingStatus ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <SearchCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Check previous request status
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleDiscardUncertainRequest}
+                        disabled={submitting || checkingStatus}
+                      >
+                        Discard &amp; start fresh
+                      </Button>
+                    </div>
+                    <p className="mt-2 text-[11px] text-ink-secondary">
+                      Warning: discarding an unresolved request only clears local browser state. If
+                      the earlier request committed on the server, submitting again may create a
+                      second restaurant.
+                    </p>
                   </AuthAlert>
                 </div>
               )}
+
+              {/* Definite Rejection Error Banner */}
+              {submitError &&
+                submissionState === SUBMISSION_STATES.CONFIRMED_REJECTED &&
+                !hasUnresolvedSubmission &&
+                !hasAwaitingAccountSync && (
+                  <div className="mt-5">
+                    <AuthAlert tone="error" title="Could not create restaurant">
+                      <p>{submitError.message}</p>
+                    </AuthAlert>
+                  </div>
+                )}
 
               <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-6">
                 {/* STEP 1 — Restaurant & Owner Information */}
@@ -936,7 +1332,7 @@ export function OnboardingPage() {
                       variant="secondary"
                       size="lg"
                       onClick={handlePrevious}
-                      disabled={submitting}
+                      disabled={submitting || checkingStatus}
                     >
                       <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                       <span>Previous</span>
@@ -953,17 +1349,27 @@ export function OnboardingPage() {
                       type="button"
                       size="lg"
                       onClick={handleNext}
-                      disabled={submitting}
+                      disabled={submitting || checkingStatus}
                     >
                       <span>Continue</span>
                       <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </Button>
                   ) : (
-                    <Button key="wizard-submit" type="submit" size="lg" disabled={submitting}>
+                    <Button
+                      key="wizard-submit"
+                      type="submit"
+                      size="lg"
+                      disabled={submitting || checkingStatus || hasPayloadMismatch}
+                    >
                       {submitting ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                           <span>Creating workspace...</span>
+                        </>
+                      ) : hasAwaitingAccountSync ? (
+                        <>
+                          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                          <span>Retry account verification</span>
                         </>
                       ) : (
                         <>

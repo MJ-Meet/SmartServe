@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { validateOnboardingPayload } from '../src/validators/onboarding.validator.js';
-import { onboardRestaurantHandler } from '../src/controllers/onboarding.controller.js';
+import {
+  getOnboardingRequestStatusHandler,
+  onboardRestaurantHandler,
+} from '../src/controllers/onboarding.controller.js';
 import { createOnboardingRateLimiter } from '../src/middleware/onboardingRateLimit.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 
@@ -85,6 +88,16 @@ test('validateOnboardingPayload normalizes valid input and rejects invalid field
       assert.ok(err.details.fields.taxRatePercent);
       return true;
     }
+  );
+
+  // Unsupported 3-letter currency code (format valid, not in supported allow-list)
+  assert.throws(
+    () =>
+      validateOnboardingPayload({
+        ...VALID_BODY,
+        currency: 'ZZZ',
+      }),
+    (err) => err.statusCode === 400 && Boolean(err.details?.fields?.currency)
   );
 
   // Mismatched header and body requestId
@@ -271,4 +284,57 @@ test('CORS configuration allows Idempotency-Key request header and exposes Retry
   const { corsOptions } = await import('../src/config/cors.js');
   assert.ok(corsOptions.allowedHeaders.includes('Idempotency-Key'));
   assert.ok(corsOptions.exposedHeaders.includes('Retry-After'));
+});
+
+test('GET /api/restaurants/onboard/:requestId/status validates UUID and returns read-only status safely', async () => {
+  let nextStatusResp = { data: { status: 'not_found', requestId: VALID_REQUEST_ID }, error: null };
+  let capturedParams = null;
+
+  const app = express();
+  app.use((req, _res, next) => {
+    req.authUser = {
+      id: 'user-1',
+      email: 'owner@local.test',
+      email_confirmed_at: '2026-01-01T00:00:00.000Z',
+    };
+    req.supabase = {
+      rpc: async (fnName, params) => {
+        capturedParams = { fnName, params };
+        return nextStatusResp;
+      },
+    };
+    next();
+  });
+  app.get('/api/restaurants/onboard/:requestId/status', getOnboardingRequestStatusHandler);
+  app.use(errorHandler);
+
+  const { server, baseUrl } = await startApp(app);
+  try {
+    const badRes = await fetch(`${baseUrl}/api/restaurants/onboard/not-a-uuid/status`);
+    assert.equal(badRes.status, 400);
+    assert.equal((await badRes.json()).error.code, 'INVALID_REQUEST_ID');
+
+    const nfRes = await fetch(`${baseUrl}/api/restaurants/onboard/${VALID_REQUEST_ID}/status`);
+    assert.equal(nfRes.status, 200);
+    assert.equal((await nfRes.json()).data.status, 'not_found');
+    assert.equal(capturedParams.fnName, 'get_onboarding_request_status');
+    assert.equal(capturedParams.params.p_request_id, VALID_REQUEST_ID);
+
+    nextStatusResp = {
+      data: {
+        status: 'committed',
+        requestId: VALID_REQUEST_ID,
+        restaurant: { id: 'r-1', name: 'Saffron Hearth', slug: 'saffron-hearth', isActive: true },
+        membership: { id: 'm-1', restaurantId: 'r-1', role: 'owner', isActive: true },
+      },
+      error: null,
+    };
+    const okRes = await fetch(`${baseUrl}/api/restaurants/onboard/${VALID_REQUEST_ID}/status`);
+    assert.equal(okRes.status, 200);
+    const okJson = await okRes.json();
+    assert.equal(okJson.data.status, 'committed');
+    assert.equal(okJson.data.restaurant.id, 'r-1');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });

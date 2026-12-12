@@ -4,7 +4,31 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_REGEX = /^[+0-9()\-\s.]{5,30}$/;
-const CURRENCY_REGEX = /^[A-Z]{3}$/;
+
+export const SUPPORTED_CURRENCIES = Object.freeze([
+  'INR',
+  'USD',
+  'EUR',
+  'GBP',
+  'AED',
+  'SGD',
+  'AUD',
+  'CAD',
+  'SAR',
+  'MYR',
+  'THB',
+  'JPY',
+]);
+
+const SUPPORTED_CURRENCY_SET = new Set(SUPPORTED_CURRENCIES);
+
+export const validateOnboardingRequestId = (rawRequestId) => {
+  const cleaned = typeof rawRequestId === 'string' ? rawRequestId.trim().toLowerCase() : '';
+  if (!cleaned || !UUID_REGEX.test(cleaned)) {
+    throw new AppError('A valid UUID requestId is required', 400, 'INVALID_REQUEST_ID');
+  }
+  return cleaned;
+};
 
 export const normalizeSlugInput = (value) =>
   String(value ?? '')
@@ -126,8 +150,8 @@ export const validateOnboardingPayload = (body, headers = {}) => {
   }
 
   const currency = (trimOptional(body.currency) || 'INR').toUpperCase();
-  if (!CURRENCY_REGEX.test(currency)) {
-    fieldErrors.currency = 'Currency must be a valid 3-letter ISO 4217 code (e.g., INR, USD, EUR)';
+  if (!SUPPORTED_CURRENCY_SET.has(currency)) {
+    fieldErrors.currency = `Currency must be one of SmartServe supported ISO 4217 codes (${SUPPORTED_CURRENCIES.join(', ')})`;
   }
 
   const timezone = trimOptional(body.timezone) || 'Asia/Kolkata';

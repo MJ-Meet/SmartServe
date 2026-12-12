@@ -14,28 +14,35 @@
 --   - Must execute as role "postgres" with BYPASSRLS or SUPERUSER capability.
 --
 -- Scope:
---   1. public.onboarding_policy_settings — configurable provisional quota defaults
+--   1. Supported ISO-4217 currency allow-list enforced consistently on
+--      public.restaurants (covering both onboarding and authorized updates) and
+--      inside public.onboard_restaurant_owner().
+--   2. public.onboarding_policy_settings — configurable provisional quota defaults
 --      (3 lifetime successful creations per account; 2 per rolling 24h window).
---   2. public.account_onboarding_quotas — per-account serialization & lifetime
+--   3. public.account_onboarding_quotas — per-account serialization & lifetime
 --      creation counter (prevents write skew under READ COMMITTED, REPEATABLE
 --      READ, and SERIALIZABLE; independent of current memberships).
---   3. public.restaurant_creation_ledger — immutable successful creation log
+--   4. public.restaurant_creation_ledger — immutable successful creation log
 --      (ON DELETE SET NULL on restaurant_id so deleting/leaving/transferring
 --      a restaurant never resets creation quotas).
---   4. public.onboarding_idempotency_keys — privacy-minimized per-account
+--   5. public.onboarding_idempotency_keys — privacy-minimized per-account
 --      idempotency table storing ONLY (user_id, request_id, payload_hash,
 --      restaurant_id, created_at) with zero copied PII.
---   5. Legacy 15-argument public.onboard_restaurant_owner(...) dropped to prevent
+--   6. Legacy 15-argument public.onboard_restaurant_owner(...) dropped to prevent
 --      unrestricted bypass and PostgREST overload ambiguity.
---   6. Hardened 16-argument public.onboard_restaurant_owner(p_request_id uuid, ...)
---      enforcing auth eligibility, input validation, lock ordering, idempotency,
---      replay re-authorization, lifetime + rolling 24h quotas, and atomic
---      provisioning of profile, restaurant, and owner membership.
---   7. Historical upgrade policy: pre-Migration-002 restaurants have no
+--   7. Hardened 16-argument public.onboard_restaurant_owner(p_request_id uuid, ...)
+--      enforcing input validation, per-account serialization, post-lock
+--      authoritative auth.users & profile re-verification, post-lock
+--      clock_timestamp() quota timing, idempotency with live membership
+--      re-authorization, lifetime + rolling 24h quotas, and atomic provisioning.
+--   8. Narrowly scoped read-only public.get_onboarding_request_status(uuid) RPC
+--      deriving caller identity strictly from auth.uid() for safe recovery of
+--      interrupted frontend submissions without exposing other accounts' data.
+--   9. Historical upgrade policy: pre-Migration-002 restaurants have no
 --      authoritative creator_id column, so historical records are intentionally
 --      NOT backfilled or guessed; quota enforcement applies strictly to verified
 --      Migration 002 creations forward.
---   8. Account deletion & retention policy: user-scoped quota/ledger/idempotency
+--  10. Account deletion & retention policy: user-scoped quota/ledger/idempotency
 --      rows cascade on auth.users deletion to honor account deletion requests;
 --      any future post-deletion anti-abuse retention requires a separate privacy-
 --      reviewed non-PII billing or salted-hash design.
@@ -77,7 +84,20 @@ END;
 $$;
 
 -- ----------------------------------------------------------------------------
--- 1. Configurable Provisional Onboarding Policy Table
+-- 1. Consistent Supported-Currency Constraint on public.restaurants
+--    Ensures direct authorized UPDATEs and onboarding RPCs share one policy.
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.restaurants
+  ADD CONSTRAINT chk_restaurants_supported_currency
+  CHECK (
+    currency IN (
+      'INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD',
+      'AUD', 'CAD', 'SAR', 'MYR', 'THB', 'JPY'
+    )
+  );
+
+-- ----------------------------------------------------------------------------
+-- 2. Configurable Provisional Onboarding Policy Table
 --    Single-row admin configuration table (zero PUBLIC/anon/authenticated access).
 -- ----------------------------------------------------------------------------
 CREATE TABLE public.onboarding_policy_settings (
@@ -99,7 +119,7 @@ CREATE TRIGGER trg_01_onboarding_policy_settings_updated_at
   EXECUTE FUNCTION public.set_updated_at();
 
 -- ----------------------------------------------------------------------------
--- 2. Account-Scoped Serialization Anchor & Lifetime Creation Quota Counter
+-- 3. Account-Scoped Serialization Anchor & Lifetime Creation Quota Counter
 --    Locking and incrementing this single row per account inside every
 --    successful onboarding transaction prevents quota write skew across
 --    READ COMMITTED, REPEATABLE READ, and SERIALIZABLE isolation levels.
@@ -118,7 +138,7 @@ CREATE TRIGGER trg_01_account_onboarding_quotas_updated_at
   EXECUTE FUNCTION public.set_updated_at();
 
 -- ----------------------------------------------------------------------------
--- 3. Immutable Successful Restaurant Creation Ledger
+-- 4. Immutable Successful Restaurant Creation Ledger
 --    Records each successful restaurant creation independently of active
 --    memberships. Deleting a restaurant sets restaurant_id = NULL without
 --    deleting the ledger entry or decrementing creation counts.
@@ -136,7 +156,7 @@ CREATE INDEX idx_restaurant_creation_ledger_user_created_at
   ON public.restaurant_creation_ledger (user_id, created_at DESC);
 
 -- ----------------------------------------------------------------------------
--- 4. Privacy-Minimized Onboarding Idempotency Keys
+-- 5. Privacy-Minimized Onboarding Idempotency Keys
 --    Stores ONLY (user_id, request_id, payload_hash, restaurant_id, created_at).
 --    No personal data or restaurant payload snapshots are duplicated here.
 -- ----------------------------------------------------------------------------
@@ -150,9 +170,9 @@ CREATE TABLE public.onboarding_idempotency_keys (
 );
 
 -- ----------------------------------------------------------------------------
--- 5. Least-Privilege Grants & RLS on All New Internal Tables
---    Ordinary authenticated and anonymous callers have ZERO direct table
---    privileges and ZERO RLS policies (fail-closed default deny).
+-- 6. Least-Privilege Grants & RLS on All New Internal Tables
+--    Ordinary authenticated and anonymous callers have ZERO direct table or
+--    column privileges and ZERO RLS policies (fail-closed default deny).
 -- ----------------------------------------------------------------------------
 REVOKE ALL ON TABLE
   public.onboarding_policy_settings,
@@ -167,7 +187,7 @@ ALTER TABLE public.restaurant_creation_ledger ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.onboarding_idempotency_keys ENABLE ROW LEVEL SECURITY;
 
 -- ----------------------------------------------------------------------------
--- 6. Canonical Onboarding Payload Hash Helper (Internal Only)
+-- 7. Canonical Onboarding Payload Hash Helper (Internal Only)
 --    Normalizes every onboarding input deterministically and hashes the
 --    canonical JSONB representation using PostgreSQL built-in sha256().
 --    Revoked from PUBLIC, anon, and authenticated.
@@ -240,22 +260,25 @@ REVOKE ALL ON FUNCTION public.compute_onboarding_payload_hash(
 ) FROM PUBLIC, anon, authenticated;
 
 -- ----------------------------------------------------------------------------
--- 7. Drop Legacy 15-Argument Onboarding RPC (Prevent Bypass & Overload Ambiguity)
+-- 8. Drop Legacy 15-Argument Onboarding RPC (Prevent Bypass & Overload Ambiguity)
 -- ----------------------------------------------------------------------------
 DROP FUNCTION IF EXISTS public.onboard_restaurant_owner(
   text, text, text, text, text, text, text, text, text, text, text, text, text, text, numeric
 );
 
 -- ----------------------------------------------------------------------------
--- 8. Hardened Atomic Onboarding RPC (16 Arguments — Single Authoritative Entry)
+-- 9. Hardened Atomic Onboarding RPC (16 Arguments — Single Authoritative Entry)
 --    Lock acquisition order (deadlock-free with Migration 001 triggers):
 --      1. Per-account advisory xact lock (serializes first-time quota row init)
 --      2. public.account_onboarding_quotas row lock (FOR UPDATE; enforces
 --         write-skew protection under READ COMMITTED, REPEATABLE READ, SERIALIZABLE)
---      3. public.onboarding_idempotency_keys lookup (before quota rejection so
---         retries of committed requests recover safely even at quota cap)
+--      3. Post-lock authoritative auth.users eligibility re-check +
+--         clock_timestamp() capture (never backdated by lock wait)
 --      4. public.profiles row lock (FOR UPDATE) or first-time insert
---      5. public.restaurants insert -> public.restaurant_members insert ->
+--      5. Idempotency replay check (locks existing restaurant & membership
+--         FOR SHARE in top-down order) BEFORE quota enforcement so lost HTTP
+--         responses recover cleanly even at the quota cap
+--      6. public.restaurants insert -> public.restaurant_members insert ->
 --         ledger & idempotency insert -> account_onboarding_quotas increment
 -- ----------------------------------------------------------------------------
 CREATE FUNCTION public.onboard_restaurant_owner(
@@ -312,10 +335,10 @@ DECLARE
   v_rolling_count         integer;
   v_oldest_in_window      timestamptz;
   v_retry_after_seconds   integer;
-  v_now                   timestamptz := pg_catalog.now();
+  v_now                   timestamptz;
   v_tz_valid              boolean;
 BEGIN
-  -- 1. Authoritative authentication & Auth-user eligibility checks
+  -- 1. Fast pre-lock caller & request identifier guard
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'Authentication required for restaurant onboarding'
       USING ERRCODE = '42501',
@@ -326,35 +349,6 @@ BEGIN
     RAISE EXCEPTION 'A valid UUID request_id is required for restaurant onboarding'
       USING ERRCODE = '22023',
             HINT = 'INVALID_REQUEST_ID';
-  END IF;
-
-  SELECT u.email, u.email_confirmed_at, u.deleted_at, u.banned_until
-  INTO v_auth_email, v_email_confirmed, v_deleted_at, v_banned_until
-  FROM auth.users AS u
-  WHERE u.id = v_user_id;
-
-  IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
-    RAISE EXCEPTION 'Authenticated user record not found'
-      USING ERRCODE = '42501',
-            HINT = 'ACCOUNT_NOT_FOUND';
-  END IF;
-
-  IF v_banned_until IS NOT NULL AND v_banned_until > v_now THEN
-    RAISE EXCEPTION 'Suspended accounts cannot onboard a restaurant'
-      USING ERRCODE = '42501',
-            HINT = 'ACCOUNT_SUSPENDED';
-  END IF;
-
-  IF v_auth_email IS NULL OR pg_catalog.btrim(v_auth_email) = '' THEN
-    RAISE EXCEPTION 'Account must have a valid email address'
-      USING ERRCODE = '22023',
-            HINT = 'INVALID_INPUT';
-  END IF;
-
-  IF v_email_confirmed IS NULL THEN
-    RAISE EXCEPTION 'Please confirm your email address before creating a restaurant'
-      USING ERRCODE = '42501',
-            HINT = 'UNCONFIRMED_EMAIL';
   END IF;
 
   -- 2. Canonical input normalization & strict database-boundary validation
@@ -468,8 +462,11 @@ BEGIN
             HINT = 'INVALID_INPUT';
   END IF;
 
-  IF v_clean_currency !~ '^[A-Z]{3}$' THEN
-    RAISE EXCEPTION 'Currency must be a valid 3-letter ISO 4217 code'
+  IF v_clean_currency NOT IN (
+    'INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD',
+    'AUD', 'CAD', 'SAR', 'MYR', 'THB', 'JPY'
+  ) THEN
+    RAISE EXCEPTION 'Currency "%" is not in SmartServe supported ISO 4217 currencies', v_clean_currency
       USING ERRCODE = '22023',
             HINT = 'INVALID_INPUT';
   END IF;
@@ -521,7 +518,47 @@ BEGIN
     v_clean_tax_rate
   );
 
-  -- 3. Load configurable quota policy defaults
+  -- 3. Account-scoped transactional serialization (READ COMMITTED / REPEATABLE READ / SERIALIZABLE)
+  --    Acquiring serialization BEFORE authoritative auth.users + quota timestamp evaluation
+  --    prevents stale pre-lock eligibility and lock-wait backdated rolling timestamps.
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('smartserve:onboard_user:' || v_user_id::text, 0)
+  );
+
+  -- Capture post-lock execution wall clock (never backdated by lock waits)
+  v_now := pg_catalog.clock_timestamp();
+
+  -- 4. Authoritative post-lock auth.users eligibility check
+  SELECT u.email, u.email_confirmed_at, u.deleted_at, u.banned_until
+  INTO v_auth_email, v_email_confirmed, v_deleted_at, v_banned_until
+  FROM auth.users AS u
+  WHERE u.id = v_user_id;
+
+  IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Authenticated user record not found'
+      USING ERRCODE = '42501',
+            HINT = 'ACCOUNT_NOT_FOUND';
+  END IF;
+
+  IF v_banned_until IS NOT NULL AND v_banned_until > v_now THEN
+    RAISE EXCEPTION 'Suspended accounts cannot onboard a restaurant'
+      USING ERRCODE = '42501',
+            HINT = 'ACCOUNT_SUSPENDED';
+  END IF;
+
+  IF v_auth_email IS NULL OR pg_catalog.btrim(v_auth_email) = '' THEN
+    RAISE EXCEPTION 'Account must have a valid email address'
+      USING ERRCODE = '22023',
+            HINT = 'INVALID_INPUT';
+  END IF;
+
+  IF v_email_confirmed IS NULL THEN
+    RAISE EXCEPTION 'Please confirm your email address before creating a restaurant'
+      USING ERRCODE = '42501',
+            HINT = 'UNCONFIRMED_EMAIL';
+  END IF;
+
+  -- 5. Load configurable quota policy defaults & lock per-account quota anchor
   SELECT *
   INTO v_policy
   FROM public.onboarding_policy_settings
@@ -532,15 +569,6 @@ BEGIN
       USING ERRCODE = 'P0001',
             HINT = 'ONBOARDING_POLICY_MISSING';
   END IF;
-
-  -- 4. Account-scoped transactional serialization (READ COMMITTED / REPEATABLE READ / SERIALIZABLE)
-  --    Advisory xact lock serializes initial row creation cleanly; row-level FOR UPDATE
-  --    on public.account_onboarding_quotas guarantees PostgreSQL detects concurrent
-  --    modifications under REPEATABLE READ and SERIALIZABLE (raising 40001 instead of
-  --    allowing write skew).
-  PERFORM pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended('smartserve:onboard_user:' || v_user_id::text, 0)
-  );
 
   INSERT INTO public.account_onboarding_quotas (user_id)
   VALUES (v_user_id)
@@ -560,7 +588,10 @@ BEGIN
             HINT = 'CONCURRENT_MODIFICATION';
   END IF;
 
-  -- 5. Lock existing profile (if present) and verify active status BEFORE replay or creation
+  -- Refresh wall clock after row-lock wait so ledger timestamps & rolling checks stay accurate
+  v_now := pg_catalog.clock_timestamp();
+
+  -- 6. Lock existing profile (if present) and verify active status BEFORE replay or creation
   SELECT *
   INTO v_profile
   FROM public.profiles
@@ -573,8 +604,10 @@ BEGIN
             HINT = 'PROFILE_DEACTIVATED';
   END IF;
 
-  -- 6. Idempotency check BEFORE quota enforcement so lost HTTP responses for
+  -- 7. Idempotency check BEFORE quota enforcement so lost HTTP responses for
   --    already-committed requests recover safely even at the quota limit.
+  --    Locks target restaurant & membership FOR SHARE in top-down order so
+  --    concurrent restaurant deletion or membership revocation cannot race.
   SELECT *
   INTO v_existing_idem
   FROM public.onboarding_idempotency_keys AS ik
@@ -597,7 +630,8 @@ BEGIN
     SELECT *
     INTO v_restaurant
     FROM public.restaurants AS r
-    WHERE r.id = v_existing_idem.restaurant_id;
+    WHERE r.id = v_existing_idem.restaurant_id
+    FOR SHARE;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'The restaurant created by this onboarding request no longer exists'
@@ -610,7 +644,8 @@ BEGIN
     FROM public.restaurant_members AS rm
     WHERE rm.restaurant_id = v_existing_idem.restaurant_id
       AND rm.user_id = v_user_id
-      AND rm.is_active = true;
+      AND rm.is_active = true
+    FOR SHARE;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'You no longer have active membership access to the restaurant from this request'
@@ -640,7 +675,7 @@ BEGIN
     );
   END IF;
 
-  -- 7. Database-layer quota enforcement (independent of current memberships)
+  -- 8. Database-layer quota enforcement (independent of current memberships)
   IF v_quota.lifetime_creations_count >= v_policy.max_lifetime_creations THEN
     RAISE EXCEPTION 'Account has reached the maximum limit of % restaurant creations',
       v_policy.max_lifetime_creations
@@ -685,7 +720,7 @@ BEGIN
             );
   END IF;
 
-  -- 8. Atomic profile upsert (first-time onboarding creates profile without pre-existing row)
+  -- 9. Atomic profile upsert (first-time onboarding creates profile without pre-existing row)
   IF v_profile.id IS NOT NULL THEN
     UPDATE public.profiles
     SET
@@ -703,7 +738,7 @@ BEGIN
     RETURNING * INTO v_profile;
   END IF;
 
-  -- 9. Atomic restaurant creation (explicitly surfaces DUPLICATE_SLUG hint on uq_restaurants_slug)
+  -- 10. Atomic restaurant creation (explicitly surfaces DUPLICATE_SLUG hint on uq_restaurants_slug)
   BEGIN
     INSERT INTO public.restaurants (
       name, slug, description, contact_email, contact_phone,
@@ -734,12 +769,12 @@ BEGIN
               CONSTRAINT = 'uq_restaurants_slug';
   END;
 
-  -- 10. Atomic owner membership assignment (hardcoded owner role; never client-supplied)
+  -- 11. Atomic owner membership assignment (hardcoded owner role; never client-supplied)
   INSERT INTO public.restaurant_members (restaurant_id, user_id, role, is_active)
   VALUES (v_restaurant.id, v_user_id, 'owner', true)
   RETURNING * INTO v_membership;
 
-  -- 11. Atomic creation ledger, idempotency key & lifetime counter increment
+  -- 12. Atomic creation ledger, idempotency key & lifetime counter increment
   INSERT INTO public.restaurant_creation_ledger (user_id, restaurant_id, request_id, created_at)
   VALUES (v_user_id, v_restaurant.id, p_request_id, v_now);
 
@@ -785,8 +820,152 @@ GRANT EXECUTE ON FUNCTION public.onboard_restaurant_owner(
 ) TO authenticated;
 
 -- ----------------------------------------------------------------------------
--- 9. Pre-Commit Exact-Signature Ownership, Privilege & No-Legacy-Bypass Guard
---    Fails and rolls back the entire Migration 002 transaction on any drift.
+-- 10. Narrowly Scoped Read-Only Onboarding Request Status Lookup RPC
+--     Allows an authenticated caller to check whether a prior onboarding
+--     request_id committed for THEIR OWN account (derived strictly via auth.uid()).
+--     - Enforces account & profile eligibility and current active membership.
+--     - Never discloses another account's requests or unauthorized restaurant data.
+--     - Returns status = 'not_found' when no committed record exists (note:
+--       callers must not assume 'not_found' proves no concurrent transaction
+--       is still in flight).
+-- ----------------------------------------------------------------------------
+CREATE FUNCTION public.get_onboarding_request_status(p_request_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_user_id          uuid := auth.uid();
+  v_email_confirmed  timestamptz;
+  v_deleted_at       timestamptz;
+  v_banned_until     timestamptz;
+  v_profile_active   boolean;
+  v_idem             public.onboarding_idempotency_keys;
+  v_restaurant       public.restaurants;
+  v_membership       public.restaurant_members;
+  v_now              timestamptz := pg_catalog.clock_timestamp();
+BEGIN
+  IF v_user_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required to inspect onboarding request status'
+      USING ERRCODE = '42501',
+            HINT = 'AUTHENTICATION_REQUIRED';
+  END IF;
+
+  IF p_request_id IS NULL THEN
+    RAISE EXCEPTION 'A valid UUID request_id is required'
+      USING ERRCODE = '22023',
+            HINT = 'INVALID_REQUEST_ID';
+  END IF;
+
+  SELECT u.email_confirmed_at, u.deleted_at, u.banned_until
+  INTO v_email_confirmed, v_deleted_at, v_banned_until
+  FROM auth.users AS u
+  WHERE u.id = v_user_id;
+
+  IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Authenticated user record not found'
+      USING ERRCODE = '42501',
+            HINT = 'ACCOUNT_NOT_FOUND';
+  END IF;
+
+  IF v_banned_until IS NOT NULL AND v_banned_until > v_now THEN
+    RAISE EXCEPTION 'Suspended accounts cannot access onboarding status'
+      USING ERRCODE = '42501',
+            HINT = 'ACCOUNT_SUSPENDED';
+  END IF;
+
+  IF v_email_confirmed IS NULL THEN
+    RAISE EXCEPTION 'Please confirm your email address before checking onboarding status'
+      USING ERRCODE = '42501',
+            HINT = 'UNCONFIRMED_EMAIL';
+  END IF;
+
+  SELECT p.is_active
+  INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = v_user_id;
+
+  IF FOUND AND v_profile_active = false THEN
+    RAISE EXCEPTION 'Deactivated user profiles cannot access onboarding status'
+      USING ERRCODE = '42501',
+            HINT = 'PROFILE_DEACTIVATED';
+  END IF;
+
+  SELECT *
+  INTO v_idem
+  FROM public.onboarding_idempotency_keys AS ik
+  WHERE ik.user_id = v_user_id
+    AND ik.request_id = p_request_id;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'not_found',
+      'requestId', p_request_id
+    );
+  END IF;
+
+  IF v_idem.restaurant_id IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'deleted',
+      'requestId', p_request_id
+    );
+  END IF;
+
+  SELECT *
+  INTO v_restaurant
+  FROM public.restaurants AS r
+  WHERE r.id = v_idem.restaurant_id;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'deleted',
+      'requestId', p_request_id
+    );
+  END IF;
+
+  SELECT *
+  INTO v_membership
+  FROM public.restaurant_members AS rm
+  WHERE rm.restaurant_id = v_idem.restaurant_id
+    AND rm.user_id = v_user_id
+    AND rm.is_active = true;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'unauthorized',
+      'requestId', p_request_id
+    );
+  END IF;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'committed',
+    'requestId', p_request_id,
+    'restaurant', pg_catalog.jsonb_build_object(
+      'id', v_restaurant.id,
+      'name', v_restaurant.name,
+      'slug', v_restaurant.slug,
+      'isActive', v_restaurant.is_active,
+      'createdAt', v_restaurant.created_at
+    ),
+    'membership', pg_catalog.jsonb_build_object(
+      'id', v_membership.id,
+      'restaurantId', v_membership.restaurant_id,
+      'role', v_membership.role,
+      'isActive', v_membership.is_active
+    )
+  );
+END;
+$$;
+
+ALTER FUNCTION public.get_onboarding_request_status(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.get_onboarding_request_status(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_onboarding_request_status(uuid) TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 11. Pre-Commit Exact-Signature Ownership, Privilege & No-Legacy-Bypass Guard
+--     Fails and rolls back the entire Migration 002 transaction on any drift.
 -- ----------------------------------------------------------------------------
 DO $$
 DECLARE
@@ -795,7 +974,7 @@ DECLARE
   v_bad_funcs     text;
   v_bad_tables    text;
 BEGIN
-  -- 9a. Legacy 15-arg onboarding RPC MUST NOT exist
+  -- 11a. Legacy 15-arg onboarding RPC MUST NOT exist
   v_legacy_oid := to_regprocedure(
     'public.onboard_restaurant_owner(text, text, text, text, text, text, text, text, text, text, text, text, text, text, numeric)'
   );
@@ -804,7 +983,7 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  -- 9b. Exactly ONE overload of onboard_restaurant_owner must exist
+  -- 11b. Exactly ONE overload of onboard_restaurant_owner must exist
   SELECT COUNT(*)::integer
   INTO v_overload_cnt
   FROM pg_catalog.pg_proc AS p
@@ -818,7 +997,7 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  -- 9c. Verify all 16 expected public functions by exact signature
+  -- 11c. Verify all 17 expected public functions by exact signature
   WITH expected_funcs(signature, expect_secdef, expect_auth_exec) AS (
     VALUES
       ('public.is_restaurant_member(uuid)', true, true),
@@ -829,6 +1008,7 @@ BEGIN
       ('public.is_admin_of_member(uuid)', true, true),
       ('public.get_restaurant_coworkers(uuid)', true, true),
       ('public.onboard_restaurant_owner(uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text, numeric)', true, true),
+      ('public.get_onboarding_request_status(uuid)', true, true),
       ('public.leave_restaurant(uuid)', true, true),
       ('public.validate_target_profile_active()', true, false),
       ('public.guard_last_active_owner_on_member()', true, false),
@@ -904,7 +1084,7 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  -- 9d. Verify all 4 new internal tables have RLS enabled & zero anon/authenticated/PUBLIC privileges
+  -- 11d. Verify all 4 new internal tables have RLS enabled & zero anon/authenticated/PUBLIC privileges
   WITH internal_tables(relname) AS (
     VALUES
       ('onboarding_policy_settings'),
