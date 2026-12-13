@@ -22,10 +22,25 @@ import { AuthCallbackPage } from './pages/auth/AuthCallbackPage';
 
 function AuthWithTenantCleanup({ children }) {
   const { clearWorkspace } = useAppContext();
-  const handleIdentityChange = useCallback(() => {
-    clearWorkspace();
-    clearPendingOnboardingState();
-  }, [clearWorkspace]);
+  const handleIdentityChange = useCallback(
+    (meta = {}) => {
+      // Always invalidate verified workspace state on identity change, logout, OR
+      // same-account session replacement (S1 -> S2).
+      clearWorkspace();
+
+      // Preserve unresolved account-scoped onboarding recovery metadata across
+      // same-account session replacement and initial session hydration; purge it
+      // on logout or when switching away from a previous user.
+      if (meta.identityChanged !== false) {
+        if (meta.prevUserId) {
+          clearPendingOnboardingState(meta.prevUserId);
+        } else if (meta.reason === 'signed_out') {
+          clearPendingOnboardingState();
+        }
+      }
+    },
+    [clearWorkspace]
+  );
 
   return <AuthProvider onIdentityChange={handleIdentityChange}>{children}</AuthProvider>;
 }

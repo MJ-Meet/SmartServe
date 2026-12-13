@@ -1,6 +1,5 @@
 import { apiClient } from './apiClient';
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { isSupportedWorkspaceRole, isValidWorkspaceUuid } from '../utils/workspaceUtils';
 
 export const createStaleTenantResponseError = () => {
   const err = new Error('Workspace changed while request was in flight');
@@ -11,13 +10,108 @@ export const createStaleTenantResponseError = () => {
 };
 
 /**
+ * Composes multiple AbortSignals (e.g. workspace-level + caller-level) so that
+ * aborting EITHER source cancels the request, and returns a cleanup callback
+ * that detaches all abort listeners once the request settles.
+ *
+ * NOTE: Client-side HTTP request cancellation prevents stale UI updates and
+ * discards obsolete responses; it does NOT guarantee rollback of a server-side
+ * database transaction that has already committed.
+ */
+export const createComposedAbortSignal = (...signals) => {
+  const activeSignals = signals.filter(Boolean);
+  if (activeSignals.length === 0) {
+    return { signal: undefined, cleanup: () => {} };
+  }
+  if (activeSignals.length === 1) {
+    return { signal: activeSignals[0], cleanup: () => {} };
+  }
+
+  const controller = new AbortController();
+  const cleanups = [];
+  const cleanup = () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      fn();
+    }
+  };
+
+  for (const sig of activeSignals) {
+    if (sig.aborted) {
+      cleanup();
+      controller.abort(sig.reason);
+      return { signal: controller.signal, cleanup: () => {} };
+    }
+    const onAbort = () => {
+      cleanup();
+      controller.abort(sig.reason);
+    };
+    sig.addEventListener('abort', onAbort, { once: true });
+    cleanups.push(() => sig.removeEventListener('abort', onAbort));
+  }
+
+  return { signal: controller.signal, cleanup };
+};
+
+/**
+ * Validates that a `GET /api/restaurants/current` response is structurally complete
+ * and matches the requested restaurant UUID, active flags, and supported role set.
+ */
+export const validateVerifiedWorkspacePayload = (data, expectedRestaurantId) => {
+  const expectedLower = String(expectedRestaurantId || '').trim().toLowerCase();
+  const restaurant = data?.restaurant;
+  const membership = data?.membership;
+
+  const returnedRestaurantId =
+    typeof restaurant?.id === 'string' ? restaurant.id.trim().toLowerCase() : '';
+  const returnedMembershipRestId =
+    typeof membership?.restaurantId === 'string'
+      ? membership.restaurantId.trim().toLowerCase()
+      : '';
+
+  if (
+    !restaurant ||
+    !membership ||
+    !isValidWorkspaceUuid(returnedRestaurantId) ||
+    returnedRestaurantId !== expectedLower ||
+    !isValidWorkspaceUuid(returnedMembershipRestId) ||
+    returnedMembershipRestId !== expectedLower ||
+    typeof restaurant.name !== 'string' ||
+    restaurant.name.trim().length === 0 ||
+    !isSupportedWorkspaceRole(membership.role)
+  ) {
+    const err = new Error('Workspace verification returned an invalid or mismatched server response');
+    err.status = 502;
+    err.code = 'UPSTREAM_INVALID_RESPONSE';
+    throw err;
+  }
+
+  if (restaurant.isActive !== true) {
+    const err = new Error('This restaurant is currently inactive and unavailable for operational access.');
+    err.status = 403;
+    err.code = 'RESTAURANT_INACTIVE';
+    throw err;
+  }
+
+  if (membership.isActive !== true) {
+    const err = new Error('Your membership for this restaurant is no longer active.');
+    err.status = 403;
+    err.code = 'RESTAURANT_ACCESS_DENIED';
+    throw err;
+  }
+
+  return data;
+};
+
+/**
  * Reusable tenant-scoped API abstraction for all restaurant-scoped modules
- * (workspace verification, and future menu, tables, orders, kitchen, waiter, staff).
+ * (workspace verification, team management, and future menu/tables/orders/kitchen/waiter).
  *
  * Guarantees:
  *  - Binds `X-Restaurant-Id` strictly to `restaurantId` at initiation (never silently retargeted)
- *  - Cancels in-flight requests via AbortSignal when switching workspaces or logging out
- *  - Rejects stale responses if `getWorkspaceGen()` no longer matches `expectedWorkspaceGen`
+ *  - Composes BOTH workspace-level AND caller-provided AbortSignals with listener cleanup
+ *  - Rejects BOTH stale successful responses AND stale errors when workspace generation changes
+ *  - Preserves legitimate errors for requests belonging to the current workspace
  */
 export const createTenantApiClient = ({
   restaurantId,
@@ -27,39 +121,60 @@ export const createTenantApiClient = ({
   client = apiClient,
 } = {}) => {
   const boundRestaurantId = typeof restaurantId === 'string' ? restaurantId.trim() : '';
-  if (!UUID_REGEX.test(boundRestaurantId)) {
+  if (!isValidWorkspaceUuid(boundRestaurantId)) {
     throw new Error('createTenantApiClient requires a valid restaurant UUID');
   }
 
-  const isStillCurrent = () => {
-    if (signal?.aborted) return false;
+  const isWorkspaceInvalidated = () => {
+    if (signal?.aborted) return true;
     if (typeof getWorkspaceGen === 'function' && expectedWorkspaceGen !== null) {
-      return getWorkspaceGen() === expectedWorkspaceGen;
+      return getWorkspaceGen() !== expectedWorkspaceGen;
     }
-    return true;
+    return false;
   };
 
-  const request = async (config) => {
-    if (!isStillCurrent()) {
+  const request = async (config = {}) => {
+    if (isWorkspaceInvalidated()) {
       throw createStaleTenantResponseError();
     }
 
-    const response = await client.request({
-      ...config,
-      tenantScoped: true,
-      restaurantId: boundRestaurantId,
-      signal: config.signal || signal,
-      headers: {
-        ...(config.headers || {}),
-        'X-Restaurant-Id': boundRestaurantId,
-      },
-    });
+    const { signal: combinedSignal, cleanup } = createComposedAbortSignal(signal, config.signal);
 
-    if (!isStillCurrent()) {
-      throw createStaleTenantResponseError();
+    try {
+      const response = await client.request({
+        ...config,
+        tenantScoped: true,
+        restaurantId: boundRestaurantId,
+        signal: combinedSignal,
+        headers: {
+          ...(config.headers || {}),
+          'X-Restaurant-Id': boundRestaurantId,
+        },
+      });
+
+      if (isWorkspaceInvalidated()) {
+        throw createStaleTenantResponseError();
+      }
+
+      if (config.signal?.aborted) {
+        const cancelErr = new Error('Request canceled by caller');
+        cancelErr.name = 'CanceledError';
+        cancelErr.code = 'ERR_CANCELED';
+        cancelErr.isCanceled = true;
+        throw cancelErr;
+      }
+
+      return response;
+    } catch (err) {
+      // Discard stale rejected responses from a previous workspace so errors
+      // from Restaurant A can NEVER mutate state or display alerts in Restaurant B.
+      if (isWorkspaceInvalidated()) {
+        throw createStaleTenantResponseError();
+      }
+      throw err;
+    } finally {
+      cleanup();
     }
-
-    return response;
   };
 
   return {
@@ -93,12 +208,5 @@ export const fetchCurrentRestaurantWorkspace = async ({
   });
 
   const response = await tenantClient.get('/restaurants/current');
-  const data = response.data?.data;
-  if (!data?.restaurant?.id || !data?.membership?.role) {
-    const err = new Error('Workspace verification returned an incomplete server response');
-    err.status = 502;
-    err.code = 'UPSTREAM_INVALID_RESPONSE';
-    throw err;
-  }
-  return data;
+  return validateVerifiedWorkspacePayload(response.data?.data, restaurantId);
 };

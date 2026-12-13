@@ -132,6 +132,7 @@ export function WorkspaceLayout() {
   const navigate = useNavigate();
   const {
     user,
+    sessionEpoch = 0,
     account,
     accountStatus,
     profile,
@@ -146,6 +147,7 @@ export function WorkspaceLayout() {
     workspaceError,
     workspaceNotice,
     verifyAndSelectWorkspace,
+    clearWorkspace,
     clearWorkspaceNotice,
   } = useAppContext();
 
@@ -160,11 +162,20 @@ export function WorkspaceLayout() {
     ['profile_missing', 'active_no_restaurants', 'active_with_restaurants'].includes(accountStatus);
 
   // Verify the URL restaurantId against GET /api/restaurants/current whenever
-  // restaurantId or authenticated user changes.
+  // restaurantId, authenticated user, OR sessionEpoch (same-account S1 -> S2
+  // session replacement) changes so the workspace automatically recovers.
   useEffect(() => {
     if (!user?.id || !restaurantId) return;
     verifyAndSelectWorkspace(restaurantId, { userId: user.id });
-  }, [restaurantId, user?.id, verifyAndSelectWorkspace]);
+  }, [restaurantId, user?.id, sessionEpoch, verifyAndSelectWorkspace]);
+
+  // Leaving the protected workspace layout cleanly tears down operational
+  // requests, tenant header context, and registered socket subscriptions.
+  useEffect(() => {
+    return () => {
+      clearWorkspace();
+    };
+  }, [clearWorkspace]);
 
   // Throttled silent revalidation on window focus so revoked memberships,
   // role changes, or restaurant deactivation are surfaced promptly.

@@ -11,6 +11,12 @@ export const WORKSPACE_STATUS = Object.freeze({
   ERROR: 'error',
 });
 
+export const SUPPORTED_WORKSPACE_ROLES = Object.freeze(['owner', 'manager', 'kitchen', 'waiter']);
+const SUPPORTED_WORKSPACE_ROLE_SET = new Set(SUPPORTED_WORKSPACE_ROLES);
+
+export const isSupportedWorkspaceRole = (role) =>
+  typeof role === 'string' && SUPPORTED_WORKSPACE_ROLE_SET.has(role);
+
 export const isValidWorkspaceUuid = (value) =>
   typeof value === 'string' && UUID_REGEX.test(value.trim());
 

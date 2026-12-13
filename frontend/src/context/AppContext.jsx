@@ -4,6 +4,7 @@ import { registerRestaurantIdProvider } from '../services/apiClient';
 import {
   createTenantApiClient,
   fetchCurrentRestaurantWorkspace,
+  validateVerifiedWorkspacePayload,
 } from '../services/tenantApiClient';
 import { isSupabaseConfigured } from '../services/supabaseClient';
 import {
@@ -18,15 +19,14 @@ const AppContext = createContext(null);
 /**
  * Global application & verified multi-restaurant tenant context.
  *
- * Guarantees:
- *  - Authoritative role & membership are derived strictly from verified server
- *    responses (`GET /api/restaurants/current` + `GET /api/me`), NEVER from
- *    localStorage or URL params.
- *  - Synchronous `activeRestaurantIdRef` + `workspaceGenRef` + `AbortController`
- *    isolate every workspace switch so stale responses from Restaurant A can
- *    never overwrite Restaurant B's state.
- *  - Registered workspace Socket.IO cleanups execute immediately on workspace
- *    switch, revocation, or identity change.
+ * Separates two independent lifecycles:
+ *  1. `verificationSeqRef` + `verifyAbortRef`: sequences `GET /api/restaurants/current`
+ *     checks so out-of-order verification responses never overwrite newer state, WITHOUT
+ *     aborting unrelated valid operational requests during ordinary focus revalidation.
+ *  2. `workspaceGenRef` + `operationalAbortRef`: operational workspace generation that
+ *     aborts all tenant requests and runs socket cleanup callbacks ONLY on actual
+ *     workspace switch, role change, revocation, deactivation, verification failure,
+ *     leaving the protected workspace, logout, or session replacement.
  */
 export function AppProvider({ children, fetchWorkspaceOverride = null }) {
   const healthState = useHealthCheck();
@@ -41,7 +41,9 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
   const activeRoleRef = useRef(null);
   const workspaceStatusRef = useRef(WORKSPACE_STATUS.IDLE);
   const workspaceGenRef = useRef(0);
-  const workspaceAbortRef = useRef(null);
+  const verificationSeqRef = useRef(0);
+  const verifyAbortRef = useRef(null);
+  const operationalAbortRef = useRef(null);
   const socketCleanupsRef = useRef(new Set());
   const fetchWorkspaceRef = useRef(fetchWorkspaceOverride || fetchCurrentRestaurantWorkspace);
   fetchWorkspaceRef.current = fetchWorkspaceOverride || fetchCurrentRestaurantWorkspace;
@@ -69,20 +71,31 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
     };
   }, []);
 
-  const abortActiveWorkspaceRequests = useCallback(() => {
-    if (workspaceAbortRef.current) {
-      workspaceAbortRef.current.abort();
-      workspaceAbortRef.current = null;
+  const abortVerificationRequest = useCallback(() => {
+    if (verifyAbortRef.current) {
+      verifyAbortRef.current.abort();
+      verifyAbortRef.current = null;
     }
   }, []);
 
+  const invalidateOperationalWorkspace = useCallback(() => {
+    workspaceGenRef.current += 1;
+    setWorkspaceGen(workspaceGenRef.current);
+    if (operationalAbortRef.current) {
+      operationalAbortRef.current.abort();
+      operationalAbortRef.current = null;
+    }
+    runWorkspaceSocketCleanups();
+  }, [runWorkspaceSocketCleanups]);
+
   const clearWorkspace = useCallback(
     ({ notice = '', clearPreferenceForUserId = null } = {}) => {
-      workspaceGenRef.current += 1;
-      setWorkspaceGen(workspaceGenRef.current);
-      abortActiveWorkspaceRequests();
-      runWorkspaceSocketCleanups();
+      verificationSeqRef.current += 1;
+      abortVerificationRequest();
+      invalidateOperationalWorkspace();
       activeRestaurantIdRef.current = null;
+      activeRoleRef.current = null;
+      workspaceStatusRef.current = WORKSPACE_STATUS.IDLE;
       setActiveRestaurantState(null);
       setActiveMembershipState(null);
       setWorkspaceStatus(WORKSPACE_STATUS.IDLE);
@@ -94,18 +107,22 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
         clearWorkspacePreference(clearPreferenceForUserId);
       }
     },
-    [abortActiveWorkspaceRequests, runWorkspaceSocketCleanups]
+    [abortVerificationRequest, invalidateOperationalWorkspace]
   );
 
-  // Backward-compatible setter preserved for existing consumers & tests
+  /**
+   * Restricted compatibility setter: permits ONLY clearing workspace state (`null`).
+   * Rejects unverified restaurant objects so no consumer can bypass server verification.
+   */
   const setActiveRestaurant = useCallback(
     (nextRestaurant) => {
-      if (!nextRestaurant) {
+      if (nextRestaurant === null || nextRestaurant === undefined) {
         clearWorkspace();
         return;
       }
-      activeRestaurantIdRef.current = nextRestaurant.id || null;
-      setActiveRestaurantState(nextRestaurant);
+      throw new Error(
+        'Unverified workspace selection is prohibited; use verifyAndSelectWorkspace() instead.'
+      );
     },
     [clearWorkspace]
   );
@@ -116,18 +133,25 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
 
   /**
    * Authoritatively verifies access to `restaurantId` via `GET /api/restaurants/current`.
-   * Immediately purges previous restaurant content so Restaurant A's data is never
-   * briefly displayed under Restaurant B's URL or name during switching.
+   *
+   * - On workspace switch or initial entry (`!isSameActiveWorkspace`), immediately
+   *   invalidates prior operational requests, clears prior restaurant content, and
+   *   prevents Restaurant A's UI from ever flashing under Restaurant B.
+   * - On ordinary background revalidation (`silentRevalidate: true` for the same
+   *   active verified workspace), leaves unrelated valid operational requests
+   *   running UNLESS verification fails, membership is revoked, restaurant becomes
+   *   inactive, or the user's role changes.
    */
   const verifyAndSelectWorkspace = useCallback(
     async (restaurantId, { userId = null, silentRevalidate = false } = {}) => {
       const targetId = typeof restaurantId === 'string' ? restaurantId.trim() : '';
       if (!isValidWorkspaceUuid(targetId)) {
-        workspaceGenRef.current += 1;
-        setWorkspaceGen(workspaceGenRef.current);
-        abortActiveWorkspaceRequests();
-        runWorkspaceSocketCleanups();
+        verificationSeqRef.current += 1;
+        abortVerificationRequest();
+        invalidateOperationalWorkspace();
         activeRestaurantIdRef.current = null;
+        activeRoleRef.current = null;
+        workspaceStatusRef.current = WORKSPACE_STATUS.UNAUTHORIZED;
         setActiveRestaurantState(null);
         setActiveMembershipState(null);
         setWorkspaceStatus(WORKSPACE_STATUS.UNAUTHORIZED);
@@ -140,49 +164,67 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
 
       const isSameActiveWorkspace =
         silentRevalidate &&
-        activeRestaurantIdRef.current === targetId &&
+        activeRestaurantIdRef.current &&
+        activeRestaurantIdRef.current.toLowerCase() === targetId.toLowerCase() &&
         workspaceStatusRef.current === WORKSPACE_STATUS.VERIFIED;
 
-      workspaceGenRef.current += 1;
-      const reqGen = workspaceGenRef.current;
-      setWorkspaceGen(reqGen);
+      verificationSeqRef.current += 1;
+      const verifySeq = verificationSeqRef.current;
+      abortVerificationRequest();
 
-      abortActiveWorkspaceRequests();
       if (!isSameActiveWorkspace) {
-        runWorkspaceSocketCleanups();
+        invalidateOperationalWorkspace();
         activeRestaurantIdRef.current = null;
+        activeRoleRef.current = null;
+        workspaceStatusRef.current = WORKSPACE_STATUS.LOADING;
         setActiveRestaurantState(null);
         setActiveMembershipState(null);
         setWorkspaceStatus(WORKSPACE_STATUS.LOADING);
         setWorkspaceError(null);
       }
 
-      const controller = new AbortController();
-      workspaceAbortRef.current = controller;
+      const verifyController = new AbortController();
+      verifyAbortRef.current = verifyController;
 
       try {
-        const verified = await fetchWorkspaceRef.current({
+        const rawVerified = await fetchWorkspaceRef.current({
           restaurantId: targetId,
-          getWorkspaceGen: () => workspaceGenRef.current,
-          expectedWorkspaceGen: reqGen,
-          signal: controller.signal,
+          getWorkspaceGen: () => verificationSeqRef.current,
+          expectedWorkspaceGen: verifySeq,
+          signal: verifyController.signal,
         });
 
-        if (workspaceGenRef.current !== reqGen || controller.signal.aborted) {
+        if (verificationSeqRef.current !== verifySeq || verifyController.signal.aborted) {
           return null;
         }
 
+        const verified = validateVerifiedWorkspacePayload(rawVerified, targetId);
+
         const previousRole =
           isSameActiveWorkspace && activeRoleRef.current ? activeRoleRef.current : null;
+        const roleChanged = Boolean(
+          previousRole && verified.membership?.role && previousRole !== verified.membership.role
+        );
+
+        if (roleChanged) {
+          // Role changed on the same restaurant: invalidate permission-dependent
+          // in-flight requests and socket subscriptions cleanly.
+          invalidateOperationalWorkspace();
+        }
+
+        if (!operationalAbortRef.current || operationalAbortRef.current.signal.aborted) {
+          operationalAbortRef.current = new AbortController();
+        }
 
         activeRestaurantIdRef.current = verified.restaurant.id;
-        activeRoleRef.current = verified.membership?.role || null;
+        activeRoleRef.current = verified.membership.role;
         workspaceStatusRef.current = WORKSPACE_STATUS.VERIFIED;
         setActiveRestaurantState(verified.restaurant);
         setActiveMembershipState(verified.membership);
         setWorkspaceStatus(WORKSPACE_STATUS.VERIFIED);
         setWorkspaceError(null);
-        if (previousRole && verified.membership?.role && previousRole !== verified.membership.role) {
+
+        if (roleChanged) {
           setWorkspaceNotice(
             `Your role in ${verified.restaurant.name} changed from ${previousRole} to ${verified.membership.role}. Workspace navigation has been updated.`
           );
@@ -197,19 +239,23 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
         return verified;
       } catch (err) {
         if (
-          workspaceGenRef.current !== reqGen ||
-          controller.signal.aborted ||
+          verificationSeqRef.current !== verifySeq ||
+          verifyController.signal.aborted ||
           err?.isCanceled ||
           err?.name === 'CanceledError' ||
           err?.name === 'AbortError' ||
           err?.code === 'WORKSPACE_CHANGED' ||
-          err?.code === 'AUTH_IDENTITY_CHANGED'
+          err?.code === 'AUTH_IDENTITY_CHANGED' ||
+          err?.code === 'AUTH_BINDING_MISSING'
         ) {
           return null;
         }
 
-        runWorkspaceSocketCleanups();
+        // Authoritative verification failed or access revoked: fail closed and
+        // immediately invalidate all operational requests & subscriptions.
+        invalidateOperationalWorkspace();
         activeRestaurantIdRef.current = null;
+        activeRoleRef.current = null;
         setActiveRestaurantState(null);
         setActiveMembershipState(null);
 
@@ -217,8 +263,10 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
           err?.code || err?.response?.data?.error?.code || 'WORKSPACE_VERIFICATION_FAILED';
         const status = err?.status || err?.response?.status || null;
         const message = err?.response?.data?.error?.message || err?.message;
+
         if (code === 'RESTAURANT_INACTIVE') {
           if (userId) clearWorkspacePreference(userId);
+          workspaceStatusRef.current = WORKSPACE_STATUS.INACTIVE;
           setWorkspaceStatus(WORKSPACE_STATUS.INACTIVE);
           setWorkspaceError({
             code,
@@ -236,6 +284,7 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
           code === 'PROFILE_DEACTIVATED'
         ) {
           if (userId) clearWorkspacePreference(userId);
+          workspaceStatusRef.current = WORKSPACE_STATUS.UNAUTHORIZED;
           setWorkspaceStatus(WORKSPACE_STATUS.UNAUTHORIZED);
           setWorkspaceError({
             code,
@@ -246,6 +295,7 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
           return null;
         }
 
+        workspaceStatusRef.current = WORKSPACE_STATUS.ERROR;
         setWorkspaceStatus(WORKSPACE_STATUS.ERROR);
         setWorkspaceError({
           code,
@@ -256,17 +306,22 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
         return null;
       }
     },
-    [abortActiveWorkspaceRequests, runWorkspaceSocketCleanups]
+    [abortVerificationRequest, invalidateOperationalWorkspace]
   );
 
   const getTenantApiClient = useCallback(() => {
     const rid = activeRestaurantIdRef.current;
-    if (!rid) return null;
+    if (!rid || workspaceStatusRef.current !== WORKSPACE_STATUS.VERIFIED) {
+      return null;
+    }
+    if (!operationalAbortRef.current || operationalAbortRef.current.signal.aborted) {
+      operationalAbortRef.current = new AbortController();
+    }
     return createTenantApiClient({
       restaurantId: rid,
       getWorkspaceGen: () => workspaceGenRef.current,
       expectedWorkspaceGen: workspaceGenRef.current,
-      signal: workspaceAbortRef.current?.signal,
+      signal: operationalAbortRef.current.signal,
     });
   }, []);
 
@@ -277,10 +332,11 @@ export function AppProvider({ children, fetchWorkspaceOverride = null }) {
 
   useEffect(() => {
     return () => {
-      abortActiveWorkspaceRequests();
-      runWorkspaceSocketCleanups();
+      verificationSeqRef.current += 1;
+      abortVerificationRequest();
+      invalidateOperationalWorkspace();
     };
-  }, [abortActiveWorkspaceRequests, runWorkspaceSocketCleanups]);
+  }, [abortVerificationRequest, invalidateOperationalWorkspace]);
 
   const activeRole = activeMembership?.role || null;
 

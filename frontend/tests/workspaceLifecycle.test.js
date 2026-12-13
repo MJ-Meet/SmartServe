@@ -679,3 +679,397 @@ test('W5-W12: Switching, rapid A->B->A, out-of-order responses, logout/User B/se
     unregAuth();
   }
 });
+
+
+test('W15-W22 (Real AuthProvider + AppProvider + WorkspaceLayout): automatic S1->S2 cleanup & recovery, same-session refresh, non-aborting background revalidation, role invalidation, malformed payloads, leave/re-enter, and real signOut', async () => {
+  const { createRoot } = await import('react-dom/client');
+  const { AppProvider, useAppContext } = await vite.ssrLoadModule('/src/context/AppContext.jsx');
+  const { AuthProvider, useAuth } = await vite.ssrLoadModule('/src/context/AuthContext.jsx');
+  const { WorkspaceLayout } = await vite.ssrLoadModule('/src/layouts/WorkspaceLayout.jsx');
+  const { WorkspaceOverviewPage } = await vite.ssrLoadModule('/src/pages/WorkspaceOverviewPage.jsx');
+  const { WorkspacesPage } = await vite.ssrLoadModule('/src/pages/WorkspacesPage.jsx');
+  const {
+    apiClient,
+    setAccessTokenProviderForTests,
+  } = await vite.ssrLoadModule('/src/services/apiClient.js');
+  const {
+    WORKSPACE_STATUS,
+  } = await vite.ssrLoadModule('/src/utils/workspaceUtils.js');
+  const {
+    PENDING_ONBOARDING_STORAGE_KEY,
+    clearPendingOnboardingState,
+    writePendingOnboardingState,
+  } = await vite.ssrLoadModule('/src/utils/onboardingValidation.js');
+
+  const originalAdapter = apiClient.defaults.adapter;
+  let activeMockSession = {
+    access_token: makeJwt(USER_A, 'sess-s1'),
+    user: { id: USER_A, email: 'owner@smartserve.test', email_confirmed_at: '2026-12-10T00:00:00Z' },
+  };
+  let authListener = null;
+
+  const mockSupabaseClient = {
+    auth: {
+      onAuthStateChange: (cb) => {
+        authListener = cb;
+        return { data: { subscription: { unsubscribe: () => {} } } };
+      },
+      getSession: async () => ({ data: { session: activeMockSession } }),
+      signOut: async () => {
+        activeMockSession = null;
+        return { error: null };
+      },
+    },
+  };
+
+  setAccessTokenProviderForTests(async () => activeMockSession?.access_token || null);
+
+  let meCalls = 0;
+  const fetchAccountIdentityOverride = async () => {
+    meCalls += 1;
+    const uid = activeMockSession?.user?.id || USER_A;
+    return {
+      authUser: { id: uid, email: 'owner@smartserve.test', emailConfirmed: true },
+      accountStatus: 'active_with_restaurants',
+      profile: { id: uid, fullName: 'Aarav Patel', isActive: true },
+      memberships: [
+        {
+          id: 'm-a',
+          restaurantId: REST_A,
+          role: 'owner',
+          isActive: true,
+          restaurant: { id: REST_A, name: 'Spice Garden', slug: 'spice-garden', isActive: true },
+        },
+      ],
+    };
+  };
+
+  const wsCallQueue = [];
+  let wsResponder = null;
+  let wsCallCount = 0;
+
+  apiClient.defaults.adapter = async (config) => {
+    if (config.url === '/health') {
+      return { data: { status: 'ok', version: '0.1.0' }, status: 200, statusText: 'OK', headers: {}, config };
+    }
+    if (config.url === '/restaurants/current') {
+      wsCallCount += 1;
+      const rid = config.headers['X-Restaurant-Id'];
+      if (wsCallQueue.length > 0) {
+        const slot = wsCallQueue.shift();
+        slot.rid = rid;
+        slot.signal = config.signal;
+        slot.authHeader = config.headers.Authorization;
+        return await slot.deferred.promise;
+      }
+      if (wsResponder) {
+        return await wsResponder(rid, config);
+      }
+      return {
+        data: makeWorkspacePayload(REST_A, 'Spice Garden', 'spice-garden', 'owner'),
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      };
+    }
+    return { data: { ok: true, restaurantHeader: config.headers['X-Restaurant-Id'] }, status: 200, statusText: 'OK', headers: {}, config };
+  };
+
+  let appCtx = null;
+  let authCtx = null;
+  let navFn = null;
+
+  function Bridge() {
+    appCtx = useAppContext();
+    authCtx = useAuth();
+    navFn = useNavigate();
+    return null;
+  }
+
+  // Exact same wiring as App.jsx AuthWithTenantCleanup (NO manual clearWorkspace in test!)
+  function RealAppWiring({ children }) {
+    const { clearWorkspace } = useAppContext();
+    const handleIdentityChange = React.useCallback(
+      (meta = {}) => {
+        clearWorkspace();
+        if (meta.identityChanged !== false) {
+          if (meta.prevUserId) {
+            clearPendingOnboardingState(meta.prevUserId);
+          } else if (meta.reason === 'signed_out') {
+            clearPendingOnboardingState();
+          }
+        }
+      },
+      [clearWorkspace]
+    );
+
+    return React.createElement(
+      AuthProvider,
+      {
+        supabaseClientOverride: mockSupabaseClient,
+        fetchAccountIdentityOverride,
+        onIdentityChange: handleIdentityChange,
+      },
+      children
+    );
+  }
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    root.render(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: [`/app/${REST_A}/overview`] },
+        React.createElement(
+          AppProvider,
+          null,
+          React.createElement(
+            RealAppWiring,
+            null,
+            React.createElement(Bridge),
+            React.createElement(
+              Routes,
+              null,
+              React.createElement(Route, { path: '/workspaces', element: React.createElement(WorkspacesPage) }),
+              React.createElement(
+                Route,
+                { path: '/app/:restaurantId', element: React.createElement(WorkspaceLayout) },
+                React.createElement(Route, { path: 'overview', element: React.createElement(WorkspaceOverviewPage) })
+              )
+            )
+          )
+        )
+      )
+    );
+
+    await waitUntil(() => appCtx?.workspaceStatus === WORKSPACE_STATUS.VERIFIED && container.textContent.includes('Spice Garden'));
+    assert.equal(authCtx.sessionId, 'sess-s1');
+
+    // Guard check: setActiveRestaurant rejects unverified restaurant objects
+    assert.throws(
+      () => appCtx.setActiveRestaurant({ id: REST_B, name: 'Spoofed' }),
+      /prohibited/i,
+      'setActiveRestaurant must refuse unverified restaurant objects'
+    );
+
+    // Preserve same-account pending onboarding recovery state across S1 -> S2 replacement
+    writePendingOnboardingState({
+      userId: USER_A,
+      requestId: 'aaaaaaaa-1111-4111-8111-111111111111',
+      payloadFingerprint: 'a'.repeat(64),
+      state: 'uncertain',
+    });
+
+    // Register a socket cleanup and start an in-flight operational tenant request under S1
+    let socketCleanupsOnS1 = 0;
+    appCtx.registerWorkspaceSocketCleanup(() => {
+      socketCleanupsOnS1 += 1;
+    });
+    const opClientS1 = appCtx.getTenantApiClient();
+    const opDeferredS1 = createDeferred();
+    let opSignalS1 = null;
+    const opReqS1 = opClientS1.get('/orders', {
+      adapter: (config) => {
+        opSignalS1 = config.signal;
+        return opDeferredS1.promise;
+      },
+    });
+    await waitUntil(() => Boolean(opSignalS1));
+
+    // Queue deferred verification for S2 so we can observe automatic cleanup + recovery
+    const dS2Verify = createDeferred();
+    const s2Slot = { deferred: dS2Verify };
+    wsCallQueue.push(s2Slot);
+
+    const meCallsBeforeS2 = meCalls;
+    const genBeforeS2 = appCtx.workspaceGen;
+
+    // 1, 2, 3. REAL AuthProvider same-account session replacement S1 -> S2 (NO manual clearWorkspace!)
+    activeMockSession = {
+      access_token: makeJwt(USER_A, 'sess-s2'),
+      user: { id: USER_A, email: 'owner@smartserve.test', email_confirmed_at: '2026-12-10T00:00:00Z' },
+    };
+    authListener('SIGNED_IN', activeMockSession);
+
+    await waitUntil(() => Boolean(s2Slot.signal));
+    assert.equal(socketCleanupsOnS1, 1, 'S1->S2 replacement must automatically run socket cleanup callbacks');
+    assert.equal(opSignalS1.aborted, true, 'S1->S2 replacement must automatically abort S1 operational requests');
+    assert.ok(appCtx.workspaceGen > genBeforeS2, 'S1->S2 replacement must advance workspace generation');
+    assert.ok(meCalls > meCallsBeforeS2, 'S1->S2 replacement must automatically re-verify /api/me');
+    assert.ok(
+      window.sessionStorage.getItem(PENDING_ONBOARDING_STORAGE_KEY),
+      'Same-account S1->S2 replacement must preserve unresolved onboarding recovery metadata'
+    );
+
+    // Settle aborted S1 op request cleanly
+    opDeferredS1.resolve({ data: { stale: true }, status: 200, statusText: 'OK', headers: {}, config: {} });
+    await assert.rejects(opReqS1, (err) => err?.code === 'WORKSPACE_CHANGED');
+
+    // Resolve S2 verification -> WorkspaceLayout recovers automatically (never stuck in loading!)
+    dS2Verify.resolve({
+      data: makeWorkspacePayload(REST_A, 'Spice Garden', 'spice-garden', 'owner'),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: {},
+    });
+    await waitUntil(() => appCtx.workspaceStatus === WORKSPACE_STATUS.VERIFIED && container.textContent.includes('Spice Garden'));
+    assert.equal(authCtx.sessionId, 'sess-s2');
+
+    // 4. Same-session TOKEN_REFRESHED (still sess-s2) preserves valid workspace & active operational request
+    const genBeforeRefresh = appCtx.workspaceGen;
+    const wsCallsBeforeRefresh = wsCallCount;
+    const meCallsBeforeRefresh = meCalls;
+    let socketCleanupsDuringRefresh = 0;
+    appCtx.registerWorkspaceSocketCleanup(() => {
+      socketCleanupsDuringRefresh += 1;
+    });
+
+    activeMockSession = {
+      access_token: makeJwt(USER_A, 'sess-s2'),
+      user: { id: USER_A, email: 'owner@smartserve.test', email_confirmed_at: '2026-12-10T00:00:00Z' },
+    };
+    authListener('TOKEN_REFRESHED', activeMockSession);
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(appCtx.workspaceGen, genBeforeRefresh, 'Same-session TOKEN_REFRESHED must not reset workspace');
+    assert.equal(wsCallCount, wsCallsBeforeRefresh, 'Same-session TOKEN_REFRESHED must not trigger redundant workspace reset');
+    assert.equal(meCalls, meCallsBeforeRefresh, 'Same-session TOKEN_REFRESHED must not reset /api/me');
+    assert.equal(socketCleanupsDuringRefresh, 0, 'Same-session TOKEN_REFRESHED must preserve active socket subscriptions');
+
+    // 11. Ordinary successful background silentRevalidate must NOT cancel unrelated valid operational requests!
+    const bgOpClient = appCtx.getTenantApiClient();
+    const bgOpDeferred = createDeferred();
+    let bgOpSignal = null;
+    const bgOpPromise = bgOpClient.get('/orders', {
+      adapter: (config) => {
+        bgOpSignal = config.signal;
+        return bgOpDeferred.promise;
+      },
+    });
+    await waitUntil(() => Boolean(bgOpSignal));
+
+    await appCtx.verifyAndSelectWorkspace(REST_A, { userId: USER_A, silentRevalidate: true });
+    assert.equal(bgOpSignal.aborted, false, 'Ordinary successful background revalidation must NOT abort valid operational requests');
+    assert.equal(appCtx.workspaceGen, genBeforeRefresh, 'Ordinary successful background revalidation must NOT increment workspaceGen');
+    bgOpDeferred.resolve({ data: { orders: ['live-ok'] }, status: 200, statusText: 'OK', headers: {}, config: {} });
+    const bgOpRes = await bgOpPromise;
+    assert.deepEqual(bgOpRes.data.orders, ['live-ok']);
+
+    // 12. Background revalidation detecting ROLE CHANGE invalidates permission-dependent operational requests & updates role
+    const roleOpClient = appCtx.getTenantApiClient();
+    const roleOpDeferred = createDeferred();
+    let roleOpSignal = null;
+    const roleOpPromise = roleOpClient.get('/admin-metrics', {
+      adapter: (config) => {
+        roleOpSignal = config.signal;
+        return roleOpDeferred.promise;
+      },
+    });
+    await waitUntil(() => Boolean(roleOpSignal));
+
+    wsResponder = async () => ({
+      data: makeWorkspacePayload(REST_A, 'Spice Garden', 'spice-garden', 'kitchen'),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: {},
+    });
+    await appCtx.verifyAndSelectWorkspace(REST_A, { userId: USER_A, silentRevalidate: true });
+    await waitUntil(() => appCtx.activeRole === 'kitchen' && container.textContent.includes('Kitchen station ready'));
+    assert.equal(roleOpSignal.aborted, true, 'Role change must abort permission-dependent operational requests');
+    roleOpDeferred.resolve({ data: {}, status: 200, statusText: 'OK', headers: {}, config: {} });
+    await assert.rejects(roleOpPromise, (err) => err?.code === 'WORKSPACE_CHANGED');
+
+    // 13. Malformed / mismatched verification response fails closed (wrong restaurantId, unsupported role)
+    wsResponder = async () => ({
+      data: makeWorkspacePayload(REST_B, 'Wrong Venue', 'wrong-venue', 'owner'),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: {},
+    });
+    await appCtx.verifyAndSelectWorkspace(REST_A, { userId: USER_A });
+    await waitUntil(() => appCtx.workspaceStatus === WORKSPACE_STATUS.ERROR);
+    assert.equal(appCtx.activeRestaurant, null, 'Mismatched restaurant ID in response must fail closed');
+
+    wsResponder = async () => ({
+      data: makeWorkspacePayload(REST_A, 'Spice Garden', 'spice-garden', 'superadmin_fake'),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: {},
+    });
+    await appCtx.verifyAndSelectWorkspace(REST_A, { userId: USER_A });
+    await waitUntil(() => appCtx.workspaceStatus === WORKSPACE_STATUS.ERROR);
+    assert.equal(appCtx.activeRestaurant, null, 'Unsupported role in response must fail closed');
+
+    // Restore valid verification before testing leave/re-enter & signOut
+    wsResponder = null;
+    await appCtx.verifyAndSelectWorkspace(REST_A, { userId: USER_A });
+    await waitUntil(() => appCtx.workspaceStatus === WORKSPACE_STATUS.VERIFIED);
+
+    // 14. Leaving WorkspaceLayout (/workspaces) tears down operational requests & sockets; re-entering reverifies cleanly
+    let cleanedOnLeave = 0;
+    appCtx.registerWorkspaceSocketCleanup(() => {
+      cleanedOnLeave += 1;
+    });
+    const leaveOpClient = appCtx.getTenantApiClient();
+    const leaveOpDeferred = createDeferred();
+    let leaveOpSignal = null;
+    const leaveOpPromise = leaveOpClient.get('/orders', {
+      adapter: (config) => {
+        leaveOpSignal = config.signal;
+        return leaveOpDeferred.promise;
+      },
+    });
+    await waitUntil(() => Boolean(leaveOpSignal));
+
+    navFn('/workspaces');
+    await waitUntil(() => container.textContent.includes('Select a restaurant workspace'));
+    assert.equal(cleanedOnLeave, 1, 'Leaving WorkspaceLayout must execute registered socket cleanups');
+    assert.equal(leaveOpSignal.aborted, true, 'Leaving WorkspaceLayout must abort active operational requests');
+    assert.equal(appCtx.activeRestaurant, null, 'Leaving WorkspaceLayout must clear activeRestaurant');
+    leaveOpDeferred.resolve({ data: {}, status: 200, statusText: 'OK', headers: {}, config: {} });
+    await assert.rejects(leaveOpPromise, (err) => err?.code === 'WORKSPACE_CHANGED');
+
+    // Re-enter workspace cleanly
+    navFn(`/app/${REST_A}/overview`);
+    await waitUntil(() => appCtx.workspaceStatus === WORKSPACE_STATUS.VERIFIED && container.textContent.includes('Spice Garden'));
+
+    // 15. Real AuthProvider.signOut() during in-flight verification aborts verification, clears workspace & onboarding
+    const dSignOutVerify = createDeferred();
+    const signOutSlot = { deferred: dSignOutVerify };
+    wsCallQueue.push(signOutSlot);
+    const pendingVerify = appCtx.verifyAndSelectWorkspace(REST_A, { userId: USER_A });
+    await waitUntil(() => Boolean(signOutSlot.signal));
+
+    await authCtx.signOut();
+    assert.equal(signOutSlot.signal.aborted, true, 'Real signOut() must abort in-flight workspace verification');
+    assert.equal(appCtx.activeRestaurant, null);
+    assert.equal(
+      window.sessionStorage.getItem(PENDING_ONBOARDING_STORAGE_KEY),
+      null,
+      'Real signOut() must clear pending onboarding metadata'
+    );
+
+    dSignOutVerify.resolve({
+      data: makeWorkspacePayload(REST_A, 'Spice Garden', 'spice-garden', 'owner'),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: {},
+    });
+    await pendingVerify;
+    assert.equal(appCtx.activeRestaurant, null, 'Delayed post-logout verification must never repopulate workspace');
+  } finally {
+    root.unmount();
+    container.parentNode?.removeChild(container);
+    apiClient.defaults.adapter = originalAdapter;
+    setAccessTokenProviderForTests(null);
+  }
+});

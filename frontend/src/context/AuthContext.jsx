@@ -97,6 +97,7 @@ export function AuthProvider({
   const [account, setAccount] = useState(null);
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountError, setAccountError] = useState(null);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
 
   const onIdentityChangeRef = useRef(onIdentityChange);
   onIdentityChangeRef.current = onIdentityChange;
@@ -109,6 +110,7 @@ export function AuthProvider({
 
   const activeUserIdRef = useRef(null);
   const activeSessionBindingRef = useRef(null);
+  const sessionEpochRef = useRef(0);
 
   // Register synchronous identity getter for apiClient so requests initiated under
   // User A can never attach User B's token across an async getAccessToken() boundary.
@@ -136,11 +138,11 @@ export function AuthProvider({
     }
   }, []);
 
-  const notifyTenantReset = useCallback(() => {
+  const notifyTenantReset = useCallback((meta = {}) => {
     if (typeof onIdentityChangeRef.current === 'function') {
-      onIdentityChangeRef.current();
+      onIdentityChangeRef.current(meta);
     } else if (typeof onSignedOutRef.current === 'function') {
-      onSignedOutRef.current();
+      onSignedOutRef.current(meta);
     }
   }, []);
 
@@ -268,13 +270,28 @@ export function AuthProvider({
         }
       }
 
-      if (identityChanged) {
-        // Immediately purge previous user's profile, memberships & active restaurant
+      if (identityChanged || sessionChanged) {
+        // Immediately purge previous identity OR replaced same-account session's
+        // verified account/workspace state and cancel obsolete in-flight requests.
+        sessionEpochRef.current += 1;
+        setSessionEpoch(sessionEpochRef.current);
         invalidatePendingAccountRequests();
         setAccount(null);
         setAccountError(null);
         setAccountLoading(Boolean(nextUserId));
-        notifyTenantReset();
+        notifyTenantReset({
+          reason: identityChanged
+            ? nextUserId
+              ? 'identity_changed'
+              : 'signed_out'
+            : 'session_replaced',
+          identityChanged,
+          sessionChanged,
+          prevUserId,
+          nextUserId,
+          prevSessionId: prevBinding?.sessionId || null,
+          nextSessionId: nextBinding?.sessionId || null,
+        });
       }
       // Note: routine TOKEN_REFRESHED / USER_UPDATED for the SAME `(userId, sessionId)`
       // preserves valid account, memberships, activeRestaurant, and unfinished recovery state.
@@ -368,8 +385,9 @@ export function AuthProvider({
     };
   }, [activeClient, configured, applySessionTransition, invalidatePendingAccountRequests]);
 
-  // Trigger authoritative GET /api/me verification whenever authenticated userId changes
-  // (skipped during active password recovery flow so recovery stays isolated).
+  // Trigger authoritative GET /api/me verification whenever authenticated userId
+  // OR sessionEpoch (same-account S1 -> S2 replacement) changes.
+  // Skipped during active password recovery flow so recovery stays isolated.
   const userId = user?.id || null;
   useEffect(() => {
     if (!initialized) return;
@@ -391,7 +409,7 @@ export function AuthProvider({
     }
 
     refreshAccount(userId);
-  }, [initialized, userId, isRecoverySession, refreshAccount, invalidatePendingAccountRequests]);
+  }, [initialized, userId, sessionEpoch, isRecoverySession, refreshAccount, invalidatePendingAccountRequests]);
 
   /**
    * Marks recovery verified ONLY when `verifiedSession` yields a valid
@@ -455,8 +473,12 @@ export function AuthProvider({
     setLoading(true);
     try {
       // Complete sign-out FIRST; emit success notice and purge local state ONLY on success.
+      const prevUserId = activeUserIdRef.current;
+      const prevSessionId = activeSessionBindingRef.current?.sessionId || null;
       await signOutSession(activeClient);
       authEventSeqRef.current += 1;
+      sessionEpochRef.current += 1;
+      setSessionEpoch(sessionEpochRef.current);
       activeUserIdRef.current = null;
       activeSessionBindingRef.current = null;
       invalidatePendingAccountRequests();
@@ -467,7 +489,15 @@ export function AuthProvider({
       setAccount(null);
       setAccountError(null);
       setAccountLoading(false);
-      notifyTenantReset();
+      notifyTenantReset({
+        reason: 'signed_out',
+        identityChanged: true,
+        sessionChanged: Boolean(prevSessionId),
+        prevUserId,
+        nextUserId: null,
+        prevSessionId,
+        nextSessionId: null,
+      });
       setAuthNotice('You have been signed out safely.');
     } finally {
       setLoading(false);
@@ -477,8 +507,12 @@ export function AuthProvider({
   const abandonRecovery = useCallback(async () => {
     setLoading(true);
     try {
+      const prevUserId = activeUserIdRef.current;
+      const prevSessionId = activeSessionBindingRef.current?.sessionId || null;
       await signOutSession(activeClient);
       authEventSeqRef.current += 1;
+      sessionEpochRef.current += 1;
+      setSessionEpoch(sessionEpochRef.current);
       activeUserIdRef.current = null;
       activeSessionBindingRef.current = null;
       invalidatePendingAccountRequests();
@@ -489,7 +523,15 @@ export function AuthProvider({
       setAccount(null);
       setAccountError(null);
       setAccountLoading(false);
-      notifyTenantReset();
+      notifyTenantReset({
+        reason: 'signed_out',
+        identityChanged: true,
+        sessionChanged: Boolean(prevSessionId),
+        prevUserId,
+        nextUserId: null,
+        prevSessionId,
+        nextSessionId: null,
+      });
       setAuthNotice('Password recovery canceled. You have been signed out safely.');
     } finally {
       setLoading(false);
@@ -536,10 +578,14 @@ export function AuthProvider({
     [activeClient]
   );
 
+  const activeSessionId = activeSessionBindingRef.current?.sessionId || null;
+
   const value = useMemo(
     () => ({
       user,
       session,
+      sessionId: activeSessionId,
+      sessionEpoch,
       initialized,
       loading,
       isAuthenticated: Boolean(user && session),
@@ -566,6 +612,8 @@ export function AuthProvider({
     [
       user,
       session,
+      activeSessionId,
+      sessionEpoch,
       initialized,
       loading,
       isRecoverySession,

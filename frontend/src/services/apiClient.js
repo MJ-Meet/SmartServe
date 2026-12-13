@@ -6,6 +6,7 @@ const configuredBaseURL = import.meta.env.VITE_API_BASE_URL || '/api';
 
 let activeRestaurantIdProvider = () => null;
 let authIdentityProvider = () => null;
+let hasAuthIdentityProvider = false;
 let accessTokenProvider = getAccessToken;
 
 /**
@@ -25,16 +26,25 @@ export const registerRestaurantIdProvider = (getter) => {
 
 /**
  * Registers a synchronous getter supplying the active authenticated identity
- * (`{ userId, sessionId } | null`) so requests initiated under User A can NEVER
- * acquire User B's token across an async getAccessToken() boundary.
+ * (`{ userId, sessionId } | null`) so requests initiated under User A (Session S1)
+ * can NEVER attach User B's or Session S2's token across an async getAccessToken() boundary,
+ * and requests initiated while signed out can NEVER silently acquire a later user's token.
  */
 export const registerAuthIdentityProvider = (getter) => {
-  const registeredGetter = typeof getter === 'function' ? getter : () => null;
+  if (typeof getter !== 'function') {
+    authIdentityProvider = () => null;
+    hasAuthIdentityProvider = false;
+    return () => {};
+  }
+
+  const registeredGetter = getter;
   authIdentityProvider = registeredGetter;
+  hasAuthIdentityProvider = true;
 
   return () => {
     if (authIdentityProvider === registeredGetter) {
       authIdentityProvider = () => null;
+      hasAuthIdentityProvider = false;
     }
   };
 };
@@ -47,7 +57,8 @@ export const setAccessTokenProviderForTests = (provider) => {
 };
 
 const ABSOLUTE_OR_PROTOCOL_RELATIVE_URL = /^(?:[a-z][a-z\d+\-.]*:|\/\/|\\\\)/i;
-const ACCOUNT_LEVEL_PATH_REGEX = /^\/?(?:api\/)?(?:health|me|restaurants\/onboard)(?:\/|$|\?)/i;
+const ACCOUNT_LEVEL_PATH_REGEX =
+  /^\/?(?:api\/)?(?:health|me|restaurants\/onboard|invitations\/accept)(?:\/|$|\?)/i;
 
 const getFallbackOrigin = () =>
   typeof globalThis !== 'undefined' &&
@@ -151,12 +162,25 @@ const deleteHeaderCaseInsensitive = (headers, targetLowerName) => {
 
 const getHeaderCaseInsensitive = (headers, targetLowerName) => {
   if (!headers || typeof headers !== 'object') return undefined;
+  if (typeof headers.get === 'function') {
+    const val = headers.get(targetLowerName);
+    if (val !== undefined && val !== null) return val;
+  }
   for (const key of Object.keys(headers)) {
     if (key.toLowerCase() === targetLowerName) {
       return headers[key];
     }
   }
   return undefined;
+};
+
+const setHeaderCanonical = (headers, name, value) => {
+  deleteHeaderCaseInsensitive(headers, name.toLowerCase());
+  if (typeof headers.set === 'function') {
+    headers.set(name, value);
+  } else {
+    headers[name] = value;
+  }
 };
 
 const createCanceledRequestError = (message, code = 'ERR_CANCELED') => {
@@ -167,7 +191,77 @@ const createCanceledRequestError = (message, code = 'ERR_CANCELED') => {
   return err;
 };
 
-export const apiClient = axios.create({
+const normalizeIdentitySnapshot = (identity) => {
+  if (!identity || typeof identity !== 'object') return null;
+  const userId = typeof identity.userId === 'string' ? identity.userId.trim() : '';
+  const sessionId = typeof identity.sessionId === 'string' ? identity.sessionId.trim() : '';
+  if (!userId && !sessionId) return null;
+  return { userId: userId || null, sessionId: sessionId || null };
+};
+
+const identitiesMatchExact = (a, b) =>
+  Boolean(
+    a &&
+      b &&
+      a.userId &&
+      a.sessionId &&
+      b.userId === a.userId &&
+      b.sessionId === a.sessionId
+  );
+
+const parseBearerToken = (authHeaderValue) => {
+  if (typeof authHeaderValue !== 'string') return null;
+  const match = authHeaderValue.trim().match(/^Bearer\s+(.+)$/i);
+  return match && match[1] ? match[1].trim() : null;
+};
+
+/**
+ * Validates that `rawToken` carries a decoded JWT `sub` and `session_id`
+ * matching `initiatingIdentity` and that the active authentication session
+ * has not changed since request initiation.
+ *
+ * NOTE: Client-side JWT decoding is strictly a request-isolation check, NOT
+ * cryptographic authentication. Express + Supabase Auth remain authoritative.
+ */
+const validateTokenAgainstIdentity = (rawToken, initiatingIdentity) => {
+  if (!initiatingIdentity?.userId || !initiatingIdentity?.sessionId) {
+    return createCanceledRequestError(
+      'Authenticated request is missing a valid user/session binding',
+      'AUTH_BINDING_MISSING'
+    );
+  }
+
+  const currentIdentity = normalizeIdentitySnapshot(authIdentityProvider());
+  if (!identitiesMatchExact(initiatingIdentity, currentIdentity)) {
+    return createCanceledRequestError(
+      'Authentication identity or session changed before request dispatch',
+      'AUTH_IDENTITY_CHANGED'
+    );
+  }
+
+  if (!rawToken || typeof rawToken !== 'string') {
+    return createCanceledRequestError(
+      'Missing access token for authenticated request',
+      'AUTH_IDENTITY_CHANGED'
+    );
+  }
+
+  const tokenBinding = extractSessionBinding({
+    user: { id: initiatingIdentity.userId },
+    access_token: rawToken,
+  });
+
+  if (!tokenBinding || tokenBinding.sessionId !== initiatingIdentity.sessionId) {
+    return createCanceledRequestError(
+      'Access token subject or session binding does not match initiating session',
+      'AUTH_IDENTITY_CHANGED'
+    );
+  }
+
+  return null;
+};
+
+const rawClient = axios.create({
   baseURL: configuredBaseURL,
   timeout: 10000,
   headers: {
@@ -175,25 +269,39 @@ export const apiClient = axios.create({
   },
 });
 
-// Capture initiating authenticated identity and active restaurant ID
-// SYNCHRONOUSLY at call time (before Axios schedules its microtask interceptor
-// chain), so a workspace or account switch in the very next synchronous line
-// can NEVER retarget an already-initiated request.
+/**
+ * Captures initiating authenticated identity and active restaurant ID
+ * SYNCHRONOUSLY at call time (before Axios schedules its microtask interceptor
+ * chain), so a workspace switch, session replacement, or account change in the
+ * very next tick can NEVER retarget an already-initiated request.
+ *
+ * Preserves the original captured identity and tenant across retries that reuse
+ * a previously stamped Axios config object (`_syncContextCaptured === true`).
+ */
 const stampSyncContext = (config) => {
-  const next = { ...(config || {}) };
-  if (next._initiatingIdentity === undefined) {
-    next._initiatingIdentity = authIdentityProvider();
+  if (config?._syncContextCaptured === true) {
+    return config;
   }
-  if (next._capturedRestaurantId === undefined && !isAccountLevelRequest(next)) {
+
+  const next = { ...(config || {}), _syncContextCaptured: true };
+  next._authProviderRegistered = hasAuthIdentityProvider;
+  next._initiatingIdentity = hasAuthIdentityProvider
+    ? normalizeIdentitySnapshot(authIdentityProvider())
+    : undefined;
+
+  if (!isAccountLevelRequest(next)) {
     const activeId = activeRestaurantIdProvider();
     next._capturedRestaurantId =
       typeof activeId === 'string' && activeId.trim() ? activeId.trim() : null;
+  } else {
+    next._capturedRestaurantId = null;
   }
+
   return next;
 };
 
-const originalRequest = apiClient.request.bind(apiClient);
-apiClient.request = (configOrUrl, maybeConfig) => {
+const originalRequest = rawClient.request.bind(rawClient);
+rawClient.request = (configOrUrl, maybeConfig) => {
   const config =
     typeof configOrUrl === 'string'
       ? stampSyncContext({ ...(maybeConfig || {}), url: configOrUrl })
@@ -202,17 +310,33 @@ apiClient.request = (configOrUrl, maybeConfig) => {
 };
 
 for (const method of ['get', 'delete', 'head', 'options']) {
-  const orig = apiClient[method].bind(apiClient);
-  apiClient[method] = (url, config) => orig(url, stampSyncContext({ ...(config || {}), url }));
+  const orig = rawClient[method].bind(rawClient);
+  rawClient[method] = (url, config) =>
+    orig(url, stampSyncContext({ ...(config || {}), url }));
 }
 
-for (const method of ['post', 'put', 'patch']) {
-  const orig = apiClient[method].bind(apiClient);
-  apiClient[method] = (url, data, config) =>
-    orig(url, data, stampSyncContext({ ...(config || {}), url }));
+for (const method of ['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm']) {
+  if (typeof rawClient[method] === 'function') {
+    const orig = rawClient[method].bind(rawClient);
+    rawClient[method] = (url, data, config) =>
+      orig(url, data, stampSyncContext({ ...(config || {}), url }));
+  }
 }
 
-apiClient.interceptors.request.use(async (config) => {
+// Proxy ensures direct callable invocation (`apiClient(config)` / `apiClient(url, config)`)
+// also stamps synchronous initiation context before entering Axios's async pipeline.
+export const apiClient = new Proxy(rawClient, {
+  apply(target, _thisArg, argArray) {
+    const [first, second] = argArray;
+    const config =
+      typeof first === 'string'
+        ? stampSyncContext({ ...(second || {}), url: first })
+        : stampSyncContext(first);
+    return target.request(config);
+  },
+});
+
+rawClient.interceptors.request.use(async (config) => {
   const headers = config.headers || {};
 
   // 1. Strict configured-origin enforcement (caller-supplied baseURL CANNOT bypass)
@@ -224,15 +348,8 @@ apiClient.interceptors.request.use(async (config) => {
     return config;
   }
 
-  // 2. Use the synchronously captured initiating identity & intended tenant
-  //    so a workspace switch or account change during async token retrieval can NEVER
-  //    retarget this request to a different restaurant or attach a newer account's token.
-  const initiatingIdentity =
-    config._initiatingIdentity !== undefined
-      ? config._initiatingIdentity
-      : authIdentityProvider();
+  // 2. Bind tenant header from initiation-time snapshot (account-level requests omit it)
   const accountScoped = isAccountLevelRequest(config);
-
   const explicitTenantHeader = getHeaderCaseInsensitive(headers, 'x-restaurant-id');
   const explicitRestaurantId =
     typeof config.restaurantId === 'string' && config.restaurantId.trim()
@@ -248,7 +365,7 @@ apiClient.interceptors.request.use(async (config) => {
     capturedRestaurantId = explicitRestaurantId;
   } else if (explicitTenantHeader === undefined) {
     const fallbackActiveId =
-      config._capturedRestaurantId !== undefined
+      config._syncContextCaptured === true
         ? config._capturedRestaurantId
         : activeRestaurantIdProvider();
     capturedRestaurantId =
@@ -257,74 +374,90 @@ apiClient.interceptors.request.use(async (config) => {
         : null;
   }
 
-  // Bind the captured tenant header synchronously before any await
   if (capturedRestaurantId) {
-    deleteHeaderCaseInsensitive(headers, 'x-restaurant-id');
-    headers['X-Restaurant-Id'] = capturedRestaurantId;
+    setHeaderCanonical(headers, 'X-Restaurant-Id', capturedRestaurantId);
   } else {
     deleteHeaderCaseInsensitive(headers, 'x-restaurant-id');
   }
 
-  // 3. Retrieve access token if not already explicitly provided
+  // 3. Consistent identity & session-bound Authorization policy
+  const authProviderActive =
+    config._syncContextCaptured === true
+      ? Boolean(config._authProviderRegistered)
+      : hasAuthIdentityProvider;
+  const initiatingIdentity =
+    config._syncContextCaptured === true
+      ? config._initiatingIdentity
+      : hasAuthIdentityProvider
+        ? normalizeIdentitySnapshot(authIdentityProvider())
+        : undefined;
+
   const existingAuth = getHeaderCaseInsensitive(headers, 'authorization');
-  if (!existingAuth) {
-    const token = await accessTokenProvider();
 
-    // Re-check abort signal after async wait
-    if (config.signal?.aborted) {
-      return Promise.reject(createCanceledRequestError('Request canceled before dispatch'));
-    }
-
-    // Re-check authenticated identity after async wait: NEVER attach a newer user's token!
-    const currentIdentity = authIdentityProvider();
-    if (initiatingIdentity?.userId) {
-      const userChanged = !currentIdentity || currentIdentity.userId !== initiatingIdentity.userId;
-      const sessionChanged = Boolean(
-        initiatingIdentity.sessionId &&
-          currentIdentity?.sessionId &&
-          currentIdentity.sessionId !== initiatingIdentity.sessionId
-      );
-      if (userChanged || sessionChanged) {
+  if (authProviderActive) {
+    // Case A: Request was initiated while SIGNED OUT (`initiatingIdentity === null`).
+    // Never allow a subsequent sign-in or caller Authorization header to silently
+    // turn a signed-out initiation into an authenticated request.
+    if (initiatingIdentity === null) {
+      if (existingAuth) {
         return Promise.reject(
           createCanceledRequestError(
-            'Authentication identity changed before request dispatch',
+            'Cannot attach explicit Authorization header to a request initiated while signed out',
             'AUTH_IDENTITY_CHANGED'
           )
         );
       }
+      deleteHeaderCaseInsensitive(headers, 'authorization');
+      config.headers = headers;
+      return config;
     }
 
-    if (token) {
-      // Also verify JWT `sub` matches initiating userId when token is a standard JWT
-      if (initiatingIdentity?.userId) {
-        const tokenBinding = extractSessionBinding({
-          user: { id: initiatingIdentity.userId },
-          access_token: token,
-        });
-        // If token is a 3-part JWT with a mismatched sub, abort immediately
-        const parts = String(token).split('.');
-        if (parts.length === 3 && !tokenBinding) {
-          try {
-            const payload = JSON.parse(
-              typeof atob === 'function'
-                ? atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))
-                : Buffer.from(parts[1], 'base64url').toString('utf8')
-            );
-            if (payload?.sub && payload.sub !== initiatingIdentity.userId) {
-              return Promise.reject(
-                createCanceledRequestError(
-                  'Access token subject mismatch after identity change',
-                  'AUTH_IDENTITY_CHANGED'
-                )
-              );
-            }
-          } catch {
-            // Non-JSON payload handled downstream by Express requireAuth
-          }
-        }
-      }
+    // Case B: Request was initiated while AUTHENTICATED (`initiatingIdentity !== null`).
+    // Validate missing/ambiguous binding upfront BEFORE any async token lookup.
+    if (!initiatingIdentity?.userId || !initiatingIdentity?.sessionId) {
+      return Promise.reject(
+        createCanceledRequestError(
+          'Authenticated request is missing a valid user/session binding',
+          'AUTH_BINDING_MISSING'
+        )
+      );
+    }
 
-      headers.Authorization = `Bearer ${token}`;
+    if (existingAuth) {
+      const explicitToken = parseBearerToken(existingAuth);
+      const validationErr = validateTokenAgainstIdentity(explicitToken, initiatingIdentity);
+      if (validationErr) {
+        return Promise.reject(validationErr);
+      }
+      setHeaderCanonical(headers, 'Authorization', `Bearer ${explicitToken}`);
+      config.headers = headers;
+      return config;
+    }
+
+    const token = await accessTokenProvider();
+
+    if (config.signal?.aborted) {
+      return Promise.reject(createCanceledRequestError('Request canceled before dispatch'));
+    }
+
+    const validationErr = validateTokenAgainstIdentity(token, initiatingIdentity);
+    if (validationErr) {
+      return Promise.reject(validationErr);
+    }
+
+    setHeaderCanonical(headers, 'Authorization', `Bearer ${token}`);
+    config.headers = headers;
+    return config;
+  }
+
+  // Fallback when no AuthIdentityProvider is registered (isolated non-AuthProvider harnesses)
+  if (!existingAuth) {
+    const token = await accessTokenProvider();
+    if (config.signal?.aborted) {
+      return Promise.reject(createCanceledRequestError('Request canceled before dispatch'));
+    }
+    if (token) {
+      setHeaderCanonical(headers, 'Authorization', `Bearer ${token}`);
     }
   }
 
@@ -332,7 +465,7 @@ apiClient.interceptors.request.use(async (config) => {
   return config;
 });
 
-apiClient.interceptors.response.use(
+rawClient.interceptors.response.use(
   (response) => response,
   (error) => {
     if (
@@ -340,7 +473,8 @@ apiClient.interceptors.response.use(
       error?.name === 'CanceledError' ||
       error?.name === 'AbortError' ||
       error?.code === 'ERR_CANCELED' ||
-      error?.code === 'AUTH_IDENTITY_CHANGED'
+      error?.code === 'AUTH_IDENTITY_CHANGED' ||
+      error?.code === 'AUTH_BINDING_MISSING'
     ) {
       return Promise.reject(error);
     }
