@@ -1,3 +1,4 @@
+import { forwardRef } from 'react';
 import { cn } from '../../utils/formatters';
 
 const VARIANTS = {
@@ -14,18 +15,22 @@ const SIZES = {
   lg: 'h-12 px-6 text-base',
 };
 
-export function Button({
-  as = 'button',
-  variant = 'primary',
-  size = 'md',
-  className = '',
-  children,
-  ...props
-}) {
+export const Button = forwardRef(function Button(
+  {
+    as = 'button',
+    variant = 'primary',
+    size = 'md',
+    className = '',
+    children,
+    ...props
+  },
+  ref
+) {
   const Component = as;
 
   return (
     <Component
+      ref={ref}
       className={cn(
         'inline-flex items-center justify-center gap-2 rounded-xl font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50',
         VARIANTS[variant],
@@ -37,4 +42,4 @@ export function Button({
       {children}
     </Component>
   );
-}
+});

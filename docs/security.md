@@ -94,3 +94,58 @@ Database RLS helpers (`is_restaurant_member`, `has_restaurant_role`, `is_restaur
 - **Initiation-Time Request Binding (`apiClient.js` & `tenantApiClient.js`):** All Axios methods synchronously capture the initiating authenticated identity (`{ userId, sessionId }`) and active restaurant UUID at call time before Axios enters its async interceptor chain. Requests initiated under Restaurant A cannot be retargeted to Restaurant B during async token retrieval, requests initiated under User A fail closed (`AUTH_IDENTITY_CHANGED`) if the account or session changes or JWT `sub` mismatches, and `createTenantApiClient` cancels in-flight requests via `AbortController` and discards stale responses (`WORKSPACE_CHANGED`) across workspace switches.
 - **Strict Configured-Origin Protection:** `isTrustedApiTarget()` validates both `config.url` and any caller-supplied `config.baseURL` against SmartServe's configured API origin, stripping `Authorization`, `X-Restaurant-Id`, and `Idempotency-Key` on untrusted origins.
 - **Socket.IO Continuous Authorization Note:** `AppContext` provides `registerWorkspaceSocketCleanup()` so future workspace socket listeners are torn down immediately on workspace switch, revocation, or logout. Existing handshake-only Socket.IO authentication does not yet provide continuous post-handshake authorization and must be extended before private operational events are introduced in Phase 4.
+
+---
+
+## Phase 2.3.1 & Phase 2.4 — Session Binding, Staff Invitations & Permission Security
+
+### 1. Session-Bound Tenant Isolation (Phase 2.3.1)
+- Both cross-account switches (`User A -> User B`) and same-account session replacements (`S1 -> S2`) synchronously clear active workspace authorization, cancel in-flight workspace requests, clear tenant headers, and run registered workspace socket cleanup callbacks.
+- Same-session token refreshes (`TOKEN_REFRESHED` with unchanged `sessionId`) preserve valid workspace context and in-flight work.
+- All Axios call forms (`apiClient(config)` and shorthand methods) bind initiating `{ userId, sessionId, restaurantId }` before async token lookup, verify JWT `sub` and `session_id` on both automatic and explicit `Authorization` headers, and fail closed (`AUTH_IDENTITY_CHANGED`) on mismatch or unauthorized sign-out-to-sign-in transitions.
+
+### 2. Staff Invitation Lifecycle & Token Security (Migration 003)
+- **Token Generation & Storage:** Invitations generate 256-bit cryptographically random tokens (`extensions.gen_random_bytes(32)`, base64url encoded). Only the SHA-256 hex digest (`token_hash`) is stored in `public.restaurant_invitations`; the plaintext token is returned once by `create_restaurant_invitation` / `replace_restaurant_invitation` and is never stored or logged.
+- **Browser Token Hygiene:** `/invite/:token` immediately scrubs the token from the address bar to `/invite` via `window.history.replaceState`, stores it transiently in tab-scoped `sessionStorage` (`smartserve_pending_invite_token`), and `index.html` sets `<meta name="referrer" content="strict-origin" />`. Tokens are cleared immediately upon acceptance or terminal invalid/expired/revoked states.
+- **Expiration Policy:** Invitations expire after **72 hours** (`invitation_ttl_hours = 72`, configurable in `public.staff_invitation_policy_settings`). Expired invitations cannot be accepted (`410 INVITATION_EXPIRED`) and may only be replaced via `replace_restaurant_invitation`, which marks the old row `superseded_at = now()` and mints a fresh token.
+- **Quota & Rate-Limit Policy:** Enforced inside PostgreSQL transactions via `public.staff_invitation_policy_settings` and `public.staff_invitation_inviter_quotas`:
+  - Maximum **25** active pending (unexpired, unaccepted, unrevoked, unsuperseded) invitations per restaurant (`429 INVITATION_RESTAURANT_QUOTA_EXCEEDED`).
+  - Maximum **10** invitation creations/replacements per inviter per rolling **60-minute** window (`429 INVITATION_INVITER_RATE_LIMIT_EXCEEDED`).
+- **Existing-Member & Revocation Behavior:**
+  - Inviting an email that already holds an active membership in the same restaurant fails with `409 ALREADY_RESTAURANT_MEMBER`; attempting to accept an invitation when already an active member also returns `409 ALREADY_RESTAURANT_MEMBER`.
+  - Previously revoked (`is_active = false`) members can be re-invited with a fresh token; upon acceptance, their existing `(restaurant_id, user_id)` row is reactivated with the invited role.
+  - Revoking a member (`revoke_restaurant_member`) sets `is_active = false` only for that restaurant without affecting memberships in other restaurants, and never permits revoking an `owner` or self-revocation (voluntary departure uses `leave_restaurant`).
+  - Direct `authenticated` `INSERT`/`UPDATE`/`DELETE` privileges on `public.restaurant_members` are revoked in Migration 003; all staff mutations must pass through audited `SECURITY DEFINER` RPCs.
+
+### 3. Role Hierarchy Permission Matrix
+
+| Capability | Owner | Manager | Kitchen | Waiter |
+| --- | :---: | :---: | :---: | :---: |
+| View Team & Invitations (`/app/:id/team`) | Yes | Yes | No (`403`) | No (`403`) |
+| Invite `owner` | No (`400/403`) | No (`403`) | No | No |
+| Invite `manager` | Yes | No (`403`) | No | No |
+| Invite `kitchen` / `waiter` | Yes | Yes | No | No |
+| Revoke / Replace `manager` invitation | Yes | No (`403`) | No | No |
+| Revoke / Replace `kitchen` / `waiter` invitation | Yes | Yes | No | No |
+| Promote/demote `manager` ↔ `kitchen`/`waiter` | Yes | No (`403`) | No | No |
+| Change `kitchen` ↔ `waiter` role | Yes | Yes | No | No |
+| Modify or revoke an `owner` membership | No (`403`) | No (`403`) | No | No |
+| Revoke `manager` membership | Yes | No (`403`) | No | No |
+| Revoke `kitchen` / `waiter` membership | Yes | Yes | No | No |
+| Self-leave via `leave_restaurant()` | Yes (if ≥2 active owners) | Yes | Yes | Yes |
+
+### 4. Concurrency Strategy (Migration 003)
+- **Consistent Lock Ordering:** Per-inviter transactional advisory lock (`pg_advisory_xact_lock`) → `public.staff_invitation_inviter_quotas` (`FOR UPDATE`) → `public.restaurants (FOR UPDATE)` → `public.restaurant_invitations (FOR UPDATE)` → `public.profiles` → `public.restaurant_members`. This top-down order is deadlock-free with Migration 001 and Migration 002 triggers and prevents double-acceptance, quota bypass, duplicate open invitations, and revoke-vs-accept races across `READ COMMITTED`, `REPEATABLE READ`, and `SERIALIZABLE`.
+- **Concurrent First-Time Profile Provisioning:** `accept_restaurant_invitation` provisions missing profiles using `INSERT INTO public.profiles (...) ON CONFLICT (id) DO NOTHING`, ensuring clean first-time provisioning alongside concurrent onboarding without orphan rows.
+
+### 5. Hosted Deployment Prerequisites & Remaining Launch Requirements
+- **Migration 003 Deployment Gate (NOT YET APPLIED TO HOSTED `amwjxkvvnraoynzkyfta`):**
+  1. Complete independent Phase 2 review and approve Migration 003 SHA-256.
+  2. Verify `npx supabase@3.5.0 migration list --linked` shows only Migrations 001 and 002 applied and `20261213120000_staff_invitations_and_permissions.sql` as the sole pending migration.
+  3. Run `npx supabase@3.5.0 db push --dry-run`, apply via `npx supabase@3.5.0 db push`, and execute `supabase/verification/003_post_migration_audit.sql` confirming 0 `FAIL` rows.
+- **Outstanding Commercial Launch Requirements:**
+  1. Custom SMTP provider for production auth emails and automated staff invitation email delivery (Phase 2.4 intentionally uses secure one-time link sharing until production SMTP is configured).
+  2. Production Supabase Auth Site URL, redirect allow-lists, and provider-level account enumeration review.
+  3. Formally reviewed Terms of Service and Privacy Policy.
+  4. Continuous post-handshake Socket.IO authorization (revalidation on token expiry, logout, role change, profile deactivation, and membership revocation) before Phase 4 private operational events.
+  5. Owner transfer / multi-owner appointment UX if required post-Phase 2 (owner role cannot be assigned through staff invitations).

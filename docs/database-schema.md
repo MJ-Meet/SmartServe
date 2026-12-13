@@ -102,8 +102,26 @@ All 15 Migration 001 functions are explicitly owned by `postgres`, use `SET sear
 
 ---
 
-## 5. Planned Future Migrations (`002`–`004`)
+## 5. Applied Migration 002 & Pending Migration 003
 
-- **Migration `002` (Phase 3):** `public.tables`, `public.menu_categories`, `public.menu_items` with composite FKs `(restaurant_id, category_id)` and RLS.
-- **Migration `003` (Phase 4):** `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `public.orders`, `public.order_items`, `public.order_status_history`, `public.service_requests` with 3-column table/session composite FKs and RLS.
-- **Migration `004` (Phase 5):** `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) and RLS.
+### Migration 002 — Onboarding Quotas & Idempotency (`20261210103000_onboarding_quotas_idempotency.sql`, Applied & Immutable)
+- Replaced legacy 15-arg `onboard_restaurant_owner` with hardened 16-arg `onboard_restaurant_owner(p_request_id uuid, ...)`.
+- Added 4 fail-closed internal tables (zero `PUBLIC`/`anon`/`authenticated` grants, RLS enabled): `public.onboarding_policy_settings`, `public.account_onboarding_quotas`, `public.restaurant_creation_ledger`, `public.onboarding_idempotency_keys`.
+
+### Migration 003 — Staff Invitations & Permissions (`20261213120000_staff_invitations_and_permissions.sql`, Pending Hosted Review)
+- **Direct Mutation Hardening:** Revokes direct `INSERT`/`UPDATE`/`DELETE` on `public.restaurant_members` from `authenticated` and drops `restaurant_members_insert_by_hierarchy` and `restaurant_members_update_by_hierarchy` (retaining `SELECT` RLS and all Migration 001 triggers).
+- **New Fail-Closed Tables (4 tables, RLS enabled, zero `PUBLIC`/`anon`/`authenticated` privileges):**
+  - `public.staff_invitation_policy_settings` — singleton policy table (`invitation_ttl_hours = 72`, `max_pending_per_restaurant = 25`, `max_creations_per_inviter_hour = 10`).
+  - `public.staff_invitation_inviter_quotas` — per-inviter concurrency lock anchor & rolling-hour creation tracking (`user_id` FK to `auth.users`).
+  - `public.restaurant_invitations` — tenant-scoped invitations storing normalized `invited_email`, constrained `role IN ('manager', 'kitchen', 'waiter')`, unique SHA-256 `token_hash` (never plaintext token), `expires_at`, `accepted_at`, `accepted_by_user_id`, `revoked_at`, `revoked_by_user_id`, `superseded_at`, and partial unique index `uq_restaurant_invitations_open_email` enforcing at most one open invitation per `(restaurant_id, lower(invited_email))`.
+  - `public.restaurant_staff_audit_logs` — immutable non-PII staff lifecycle audit trail (`invitation_created`, `invitation_revoked`, `invitation_replaced`, `invitation_accepted`, `member_role_updated`, `member_revoked`).
+- **New Functions (11 total — all `OWNER TO postgres`, `SET search_path = ''`, zero `PUBLIC`/`anon` `EXECUTE`):**
+  - **3 Internal Helpers (zero `authenticated` `EXECUTE`):** `_staff_normalize_email(text)`, `_staff_sha256_hex(text)`, `_staff_assert_actor_can_manage_role(uuid, text)`.
+  - **8 `SECURITY DEFINER` RPCs (`EXECUTE` granted only to `authenticated`):** `create_restaurant_invitation(uuid, text, text)`, `revoke_restaurant_invitation(uuid)`, `replace_restaurant_invitation(uuid)`, `accept_restaurant_invitation(text, text)`, `get_restaurant_team(uuid)`, `list_restaurant_invitations(uuid)`, `update_restaurant_member_role(uuid, text)`, `revoke_restaurant_member(uuid)`.
+- **Audit & Test Suites:** `supabase/verification/003_post_migration_audit.sql`, `supabase/tests/003_staff_security.sql`, and `supabase/tests/003_concurrency.test.mjs`.
+
+## 6. Planned Future Migrations (`004`–`006`)
+
+- **Migration `004` (Phase 3):** `public.tables`, `public.menu_categories`, `public.menu_items` with composite FKs `(restaurant_id, category_id)` and RLS.
+- **Migration `005` (Phase 4):** `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `public.orders`, `public.order_items`, `public.order_status_history`, `public.service_requests` with 3-column table/session composite FKs and RLS.
+- **Migration `006` (Phase 5):** `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) and RLS.

@@ -56,28 +56,118 @@ const P0001_HINT_MAP = Object.freeze({
     code: 'ONBOARDING_RESTAURANT_DELETED',
     message: 'The restaurant created by this onboarding request no longer exists.',
   },
+  ALREADY_RESTAURANT_MEMBER: {
+    statusCode: 409,
+    code: 'ALREADY_RESTAURANT_MEMBER',
+    message: 'This user is already an active member of this restaurant.',
+  },
+  DUPLICATE_PENDING_INVITATION: {
+    statusCode: 409,
+    code: 'DUPLICATE_PENDING_INVITATION',
+    message: 'An active pending invitation already exists for this email address.',
+  },
+  RESTAURANT_INVITATION_QUOTA_EXCEEDED: {
+    statusCode: 429,
+    code: 'RESTAURANT_INVITATION_QUOTA_EXCEEDED',
+    message: 'This restaurant has reached the maximum number of pending staff invitations.',
+  },
+  INVITER_INVITATION_QUOTA_EXCEEDED: {
+    statusCode: 429,
+    code: 'INVITER_INVITATION_QUOTA_EXCEEDED',
+    message: 'You have reached the hourly limit for creating staff invitations. Please try again later.',
+  },
+  INVITATION_NOT_FOUND: {
+    statusCode: 404,
+    code: 'INVITATION_NOT_FOUND',
+    message: 'The requested invitation was not found for this restaurant.',
+  },
+  INVITATION_INVALID: {
+    statusCode: 404,
+    code: 'INVITATION_INVALID',
+    message: 'This invitation link is invalid or no longer available.',
+  },
+  INVITATION_EXPIRED: {
+    statusCode: 410,
+    code: 'INVITATION_EXPIRED',
+    message: 'This invitation link has expired. Ask a restaurant administrator for a new invitation.',
+  },
+  INVITATION_REVOKED: {
+    statusCode: 410,
+    code: 'INVITATION_REVOKED',
+    message: 'This invitation has been revoked or replaced.',
+  },
+  INVITATION_ALREADY_ACCEPTED: {
+    statusCode: 409,
+    code: 'INVITATION_ALREADY_ACCEPTED',
+    message: 'This invitation has already been accepted.',
+  },
+  MEMBERSHIP_NOT_FOUND: {
+    statusCode: 404,
+    code: 'MEMBERSHIP_NOT_FOUND',
+    message: 'The requested staff membership was not found for this restaurant.',
+  },
+  MEMBERSHIP_INACTIVE: {
+    statusCode: 409,
+    code: 'MEMBERSHIP_INACTIVE',
+    message: 'This staff membership is already inactive.',
+  },
 });
 
 const FORBIDDEN_HINT_MAP = Object.freeze({
   UNCONFIRMED_EMAIL: {
     statusCode: 403,
     code: 'UNCONFIRMED_EMAIL',
-    message: 'Please confirm your email address before creating a restaurant.',
+    message: 'Please confirm your email address before continuing.',
   },
   ACCOUNT_SUSPENDED: {
     statusCode: 403,
     code: 'ACCOUNT_SUSPENDED',
-    message: 'This account is suspended and cannot create a restaurant.',
+    message: 'This account is suspended and cannot perform this action.',
   },
   PROFILE_DEACTIVATED: {
     statusCode: 403,
     code: 'PROFILE_DEACTIVATED',
-    message: 'Your SmartServe profile is deactivated and cannot create a restaurant.',
+    message: 'Your SmartServe profile is deactivated and cannot perform this action.',
   },
   ONBOARDING_REPLAY_UNAUTHORIZED: {
     statusCode: 403,
     code: 'ONBOARDING_REPLAY_UNAUTHORIZED',
     message: 'You no longer have active membership access to the restaurant from this request.',
+  },
+  ROLE_NOT_PERMITTED: {
+    statusCode: 403,
+    code: 'ROLE_NOT_PERMITTED',
+    message: 'The requested role is not permitted for this operation.',
+  },
+  INSUFFICIENT_ROLE: {
+    statusCode: 403,
+    code: 'INSUFFICIENT_ROLE',
+    message: 'Your current restaurant role does not permit this staff management action.',
+  },
+  RESTAURANT_ACCESS_DENIED: {
+    statusCode: 403,
+    code: 'RESTAURANT_ACCESS_DENIED',
+    message: 'You do not have active access to this restaurant.',
+  },
+  RESTAURANT_INACTIVE: {
+    statusCode: 403,
+    code: 'RESTAURANT_INACTIVE',
+    message: 'This restaurant is currently inactive.',
+  },
+  INVITATION_EMAIL_MISMATCH: {
+    statusCode: 403,
+    code: 'INVITATION_EMAIL_MISMATCH',
+    message: 'This invitation was issued for a different email address than your signed-in account.',
+  },
+  INVITER_AUTHORITY_REVOKED: {
+    statusCode: 403,
+    code: 'INVITER_AUTHORITY_REVOKED',
+    message: 'The administrator who issued this invitation no longer holds authority for this role. Ask an active owner or manager for a new invitation.',
+  },
+  SELF_MODIFICATION_FORBIDDEN: {
+    statusCode: 403,
+    code: 'SELF_MODIFICATION_FORBIDDEN',
+    message: 'You cannot modify or revoke your own membership through staff administration.',
   },
 });
 
@@ -156,6 +246,14 @@ const mapPostgresError = (err) => {
           statusCode: 400,
           code: 'INVALID_REQUEST_ID',
           message: 'A valid UUID request identifier is required',
+          details: null,
+        };
+      }
+      if (hint === 'INVALID_RECIPIENT_EMAIL') {
+        return {
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'A valid recipient email address is required',
           details: null,
         };
       }

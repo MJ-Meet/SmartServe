@@ -10,6 +10,8 @@ import { NotFoundPage } from './pages/NotFoundPage';
 import { AccountPage } from './pages/AccountPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
 import { WorkspaceOverviewPage } from './pages/WorkspaceOverviewPage';
+import { TeamPage } from './pages/TeamPage';
+import { AcceptInvitePage } from './pages/AcceptInvitePage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { OnboardingSuccessPage } from './pages/OnboardingSuccessPage';
 import { clearPendingOnboardingState } from './utils/onboardingValidation';
@@ -73,12 +75,15 @@ export default function App() {
               <Route path="/app/:restaurantId" element={<WorkspaceLayout />}>
                 <Route index element={<WorkspaceIndexRedirect />} />
                 <Route path="overview" element={<WorkspaceOverviewPage />} />
+                <Route path="team" element={<TeamPage />} />
               </Route>
             </Route>
 
             {/* Standard layout routes */}
             <Route element={<MainLayout />}>
               <Route path="/" element={<HomePage />} />
+              <Route path="/invite" element={<AcceptInvitePage />} />
+              <Route path="/invite/:token" element={<AcceptInvitePage />} />
 
               <Route element={<ProtectedRoute />}>
                 <Route path="/account" element={<AccountPage />} />

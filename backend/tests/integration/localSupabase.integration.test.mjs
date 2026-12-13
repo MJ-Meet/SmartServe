@@ -245,29 +245,33 @@ test.before(async () => {
   assert.equal(errB, null, `Owner B onboarding failed: ${errB?.message}`);
   restBId = onboardB.restaurant.id;
 
-  // Provision staff profiles & deactivated profile in local DB, then appoint roles under real RLS
+  // Seed deactivated profile fixture in local DB; staff join via Migration 003 invitation RPCs
   await runLocalPsql(`
     INSERT INTO public.profiles (id, full_name, is_active) VALUES
-      ('${sessions.MANAGER_A.id}', 'Maya Manager A', true),
-      ('${sessions.KITCHEN_A.id}', 'Ken Kitchen A', true),
-      ('${sessions.WAITER_A.id}',  'Will Waiter A', true),
       ('${sessions.DEACTIVATED.id}', 'Dan Deactivated', false);
   `);
 
-  const { error: appointMgrErr } = await ownerAClient
-    .from('restaurant_members')
-    .insert({ restaurant_id: restAId, user_id: sessions.MANAGER_A.id, role: 'manager', is_active: true });
-  assert.equal(appointMgrErr, null, `Owner A appointing Manager A failed: ${appointMgrErr?.message}`);
+  const inviteAndAccept = async (inviterClient, targetSession, role) => {
+    const { data: inv, error: invErr } = await inviterClient.rpc('create_restaurant_invitation', {
+      p_restaurant_id: restAId,
+      p_recipient_email: targetSession.email,
+      p_role: role,
+    });
+    assert.equal(invErr, null, `Inviting ${role} failed: ${invErr?.message}`);
+    const targetClient = createClient(LOCAL_SUPABASE_URL, LOCAL_PUBLISHABLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { headers: { Authorization: `Bearer ${targetSession.accessToken}` } },
+    });
+    const { error: accErr } = await targetClient.rpc('accept_restaurant_invitation', {
+      p_token: inv.token,
+    });
+    assert.equal(accErr, null, `Accepting ${role} invitation failed: ${accErr?.message}`);
+    return targetClient;
+  };
 
-  const mgrAClient = createClient(LOCAL_SUPABASE_URL, LOCAL_PUBLISHABLE_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    global: { headers: { Authorization: `Bearer ${sessions.MANAGER_A.accessToken}` } },
-  });
-  const { error: appointStaffErr } = await mgrAClient.from('restaurant_members').insert([
-    { restaurant_id: restAId, user_id: sessions.KITCHEN_A.id, role: 'kitchen', is_active: true },
-    { restaurant_id: restAId, user_id: sessions.WAITER_A.id, role: 'waiter', is_active: true },
-  ]);
-  assert.equal(appointStaffErr, null, `Manager A appointing staff failed: ${appointStaffErr?.message}`);
+  const mgrAClient = await inviteAndAccept(ownerAClient, sessions.MANAGER_A, 'manager');
+  await inviteAndAccept(mgrAClient, sessions.KITCHEN_A, 'kitchen');
+  await inviteAndAccept(mgrAClient, sessions.WAITER_A, 'waiter');
 
   // Isolated test-only Express app (never exposed on production router)
   const testApp = express();

@@ -7,6 +7,7 @@ import { Button } from '../../components/common/Button';
 import { useAuth } from '../../context/AuthContext';
 import { redeemAuthCallback } from '../../services/authService';
 import { sanitizeRedirectPath } from '../../utils/authValidation';
+import { readPendingInvitationToken } from '../../utils/invitationFlow';
 
 export function AuthCallbackPage() {
   const navigate = useNavigate();
@@ -52,8 +53,11 @@ export function AuthCallbackPage() {
           return;
         }
 
-        // Non-recovery callback: forbid navigating to /reset-password even if URL was tampered
-        const safeDestination = sanitizeRedirectPath(result.nextParam, '/account', {
+        // Non-recovery callback: forbid navigating to /reset-password even if URL was tampered.
+        // If a pending staff invitation token was captured in this browser tab's sessionStorage,
+        // continue cleanly to /invite without ever placing the token in URLs or emails.
+        const defaultDestination = readPendingInvitationToken() ? '/invite' : '/account';
+        const safeDestination = sanitizeRedirectPath(result.nextParam, defaultDestination, {
           allowResetPassword: false,
         });
         navigate(safeDestination, { replace: true });

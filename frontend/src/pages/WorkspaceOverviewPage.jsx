@@ -22,12 +22,6 @@ import { getRestaurantInitials, getRoleMeta } from '../utils/workspaceUtils';
 
 const UPCOMING_MODULES = [
   {
-    name: 'Staff & Role Management',
-    phase: 'Phase 2.4',
-    description: 'Invite team members, assign roles, and manage restaurant memberships.',
-    icon: Users,
-  },
-  {
     name: 'Menu, Tables & QR Codes',
     phase: 'Phase 3',
     description: 'Configure digital menus, dining tables, and verifiable QR ordering codes.',
@@ -38,6 +32,12 @@ const UPCOMING_MODULES = [
     phase: 'Phase 4',
     description: 'Real-time order intake, kitchen display status updates, and table assistance.',
     icon: ChefHat,
+  },
+  {
+    name: 'Billing, Inventory & Analytics',
+    phase: 'Phase 5',
+    description: 'Consolidated dining bills, inventory tracking, and operational reporting.',
+    icon: Sparkles,
   },
 ];
 
@@ -192,15 +192,23 @@ export function WorkspaceOverviewPage() {
             </div>
             <Badge tone="neutral">
               <Clock className="h-3 w-3" aria-hidden="true" />
-              Phase 2.3 Foundation Active
+              Phase 2.4 Foundation Active
             </Badge>
           </div>
 
           <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
-            Your restaurant workspace shell, tenant-scoped API isolation, and role-aware navigation
-            are live and verified against SmartServe API. Operational modules below are scheduled
-            for upcoming milestones and are intentionally not populated with placeholder metrics.
+            Your restaurant workspace shell, tenant-scoped API isolation, role-aware navigation,
+            and staff invitation management are live and verified against SmartServe API. Future
+            operational modules below are scheduled for Phase 3–5 and are intentionally not
+            populated with placeholder metrics.
           </p>
+
+          <div className="mt-4 flex flex-wrap gap-2.5">
+            <Button as={Link} to={`/app/${activeRestaurant.id}/team`} size="sm">
+              <Users className="h-4 w-4" aria-hidden="true" />
+              <span>Manage Team &amp; Invitations</span>
+            </Button>
+          </div>
 
           <div className="mt-5 grid gap-3.5 sm:grid-cols-3">
             {UPCOMING_MODULES.map((mod) => {

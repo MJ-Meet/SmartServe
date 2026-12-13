@@ -11,8 +11,18 @@ import {
   onboardRestaurantHandler,
 } from '../controllers/onboarding.controller.js';
 import { getCurrentWorkspaceHandler } from '../controllers/workspace.controller.js';
+import {
+  createInvitationHandler,
+  getTeamHandler,
+  listInvitationsHandler,
+  replaceInvitationHandler,
+  revokeInvitationHandler,
+  revokeMemberHandler,
+  updateMemberRoleHandler,
+} from '../controllers/staff.controller.js';
 
 const router = Router();
+const STAFF_ADMIN_ROLES = Object.freeze(['owner', 'manager']);
 
 // First-time onboarding requires requireAuth ONLY (not requireActiveProfile) so
 // verified Auth accounts without a public.profiles row can onboard atomically.
@@ -27,6 +37,58 @@ router.get(
   requireActiveProfile,
   requireRestaurantRole(RESTAURANT_ROLES),
   getCurrentWorkspaceHandler
+);
+
+// Phase 2.4 Staff & Invitation Administration (Owner & Manager ONLY; kitchen/waiter denied)
+router.get(
+  '/team',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  getTeamHandler
+);
+router.patch(
+  '/team/:membershipId/role',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  updateMemberRoleHandler
+);
+router.post(
+  '/team/:membershipId/revoke',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  revokeMemberHandler
+);
+
+router.get(
+  '/invitations',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  listInvitationsHandler
+);
+router.post(
+  '/invitations',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  createInvitationHandler
+);
+router.post(
+  '/invitations/:id/revoke',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  revokeInvitationHandler
+);
+router.post(
+  '/invitations/:id/replace',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  replaceInvitationHandler
 );
 
 export default router;

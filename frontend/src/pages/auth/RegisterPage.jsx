@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Loader2, ArrowRight } from 'lucide-react';
 import { AuthLayout } from '../../layouts/AuthLayout';
 import { FormField } from '../../components/auth/FormField';
@@ -10,6 +10,7 @@ import { useAuth } from '../../context/AuthContext';
 import {
   evaluatePassword,
   mapAuthError,
+  sanitizeRedirectPath,
   validateEmail,
   validateFullName,
 } from '../../utils/authValidation';
@@ -17,6 +18,8 @@ import {
 export function RegisterPage() {
   const { signUp, supabaseConfigured } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const redirectTarget = sanitizeRedirectPath(searchParams.get('next'), '/account');
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -75,7 +78,7 @@ export function RegisterPage() {
       }
 
       // Immediate session (e.g., local environments with email confirmation disabled)
-      navigate('/account', { replace: true });
+      navigate(redirectTarget, { replace: true });
     } catch (err) {
       setFormError(mapAuthError(err, 'register'));
     } finally {

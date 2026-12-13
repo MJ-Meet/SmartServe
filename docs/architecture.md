@@ -120,3 +120,18 @@ This document describes SmartServe's multi-restaurant architecture built on **Re
   - `/app/:restaurantId` → redirects to `/app/:restaurantId/overview`.
   - `/app/:restaurantId/overview` (`WorkspaceLayout` + `WorkspaceOverviewPage`): Permanent reusable protected application shell featuring a desktop collapsible sidebar, accessible keyboard-navigable `WorkspaceSwitcher`, role-aware grouped navigation (`owner`/`manager`, `kitchen`, `waiter`) with upcoming Phase 2.4–5 modules clearly labeled unavailable, and a responsive mobile/tablet slide-over drawer.
 - **Reusable Tenant API Layer:** `frontend/src/services/tenantApiClient.js` (`createTenantApiClient`, `fetchCurrentRestaurantWorkspace`) works alongside `AppContext` (`verifyAndSelectWorkspace`, `clearWorkspace`, `workspaceGen`, `AbortController`, `registerWorkspaceSocketCleanup`) to guarantee zero cross-restaurant data flashing or stale response overwrites across future modules.
+
+---
+
+## Phase 2.3.1 & Phase 2.4 — Session-Bound Isolation & Staff Management
+
+- **Session-Bound Workspace Isolation (Phase 2.3.1, commit `9d1ba56ebf31828d14cc5f80125cdff10b25543a`):**
+  - `AuthContext` tracks both identity (`userId`) and session binding (`sessionId`, `sessionEpoch`), clearing verified workspace context, canceling in-flight requests, and running socket cleanup callbacks on both cross-account transitions (`User A -> User B`) and same-account session replacements (`S1 -> S2`), while preserving valid workspace state across same-session `TOKEN_REFRESHED` events.
+  - `apiClient.js` wraps every Axios invocation path (including direct `apiClient(config)` calls via `Proxy`) to synchronously bind requests at initiation time to `{ userId, sessionId, restaurantId }`, validate JWT `sub` and `session_id` on both fetched and explicit `Authorization` headers, and prevent signed-out requests from acquiring a later user's session.
+  - `tenantApiClient.js` composes caller and workspace `AbortSignal`s with deterministic listener cleanup and masks both stale resolved responses and stale rejections as `WORKSPACE_CHANGED`.
+- **Staff Identity, Invitations & Permissions (Phase 2.4):**
+  - **Team Management Shell Route:** `/app/:restaurantId/team` (`TeamPage`, visible and accessible only to `owner` and `manager`) provides team member listing, role updates, membership revocation, invitation creation (`InviteStaffModal`), pending invitation revocation, and expired invitation replacement.
+  - **Invitation Acceptance Route:** `/invite/:token` and `/invite` (`AcceptInvitePage`) scrub raw tokens immediately from the browser URL via `history.replaceState` into `sessionStorage`, preserve the token across sign-in/sign-up/email-verification redirects (`AuthCallbackPage` and `RegisterPage`), and submit acceptance via `POST /api/invitations/accept`.
+  - **Database-Authoritative Enforcement:** Migration 003 (`supabase/migrations/20261213120000_staff_invitations_and_permissions.sql`) closes direct `authenticated` mutations on `public.restaurant_members` and routes all team listing, invitation lifecycle, role updates, and revocations through hardened `SECURITY DEFINER` RPCs executed via each caller's user-scoped Supabase JWT client.
+  - **Socket.IO Security Boundary Preserved:** Handshake-only Socket.IO auth has not been expanded to carry private staff or operational events; continuous post-handshake membership, role, and session revalidation remains mandatory before Phase 4 private real-time events.
+  - **Editorial Visual Assets:** Lightweight local WebP hospitality illustrations (`frontend/src/assets/illustrations/*.webp`, `43.97 kB` total, zero external runtime URLs or 3D engine overhead) are documented in `docs/creative-assets.md`.
