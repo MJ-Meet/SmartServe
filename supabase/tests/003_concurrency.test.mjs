@@ -286,6 +286,34 @@ test('Migration 003 synchronized concurrency suite across READ COMMITTED, REPEAT
       );
       assert.ok(!c6Acc.stderr.includes('deadlock') && !c6Deact.stderr.includes('deadlock'), `[${iso}] C6: no deadlock`);
       assert.ok(c6Acc.ok || c6Deact.ok, `[${iso}] C6: at least 1 must succeed`);
+
+      // Reactivate venue for C9 & C10
+      await runSql(`UPDATE public.restaurants SET is_active = true WHERE id = '${restId}';`);
+
+      // C9: Acceptance racing against inviter membership revocation (promote mgr back to manager first)
+      await runSql(`UPDATE public.restaurant_members SET role = 'manager', is_active = true WHERE id = '${mgrMemId}';`);
+      const t5 = await createUser(`t5-${tag}`);
+      const inv5 = await createInvite(mgr.id, restId, t5.email, 'waiter');
+      const [c9Acc, c9RevInviter] = await runSynchronizedPair(
+        iso,
+        authStmt(t5.id, `SELECT public.accept_restaurant_invitation('${inv5.token}');`),
+        authStmt(owner.id, `SELECT public.revoke_restaurant_member('${restId}', '${mgrMemId}');`)
+      );
+      assert.ok(!c9Acc.stderr.includes('deadlock') && !c9RevInviter.stderr.includes('deadlock'), `[${iso}] C9: no deadlock`);
+      assert.ok(c9Acc.ok || c9RevInviter.ok, `[${iso}] C9: at least 1 must succeed`);
+
+      // C10: Acceptance racing against inviter auth.users ban
+      await runSql(`UPDATE public.restaurant_members SET role = 'manager', is_active = true WHERE id = '${mgrMemId}';`);
+      const t6 = await createUser(`t6-${tag}`);
+      const inv6 = await createInvite(mgr.id, restId, t6.email, 'waiter');
+      const [c10Acc, c10Ban] = await runSynchronizedPair(
+        iso,
+        authStmt(t6.id, `SELECT public.accept_restaurant_invitation('${inv6.token}');`),
+        `UPDATE auth.users SET banned_until = now() + interval '1 day' WHERE id = '${mgr.id}';`
+      );
+      assert.ok(!c10Acc.stderr.includes('deadlock') && !c10Ban.stderr.includes('deadlock'), `[${iso}] C10: no deadlock`);
+      assert.ok(c10Acc.ok || c10Ban.ok, `[${iso}] C10: at least 1 must succeed`);
+      await runSql(`UPDATE auth.users SET banned_until = NULL WHERE id = '${mgr.id}';`);
     }
 
     // C2: Quota boundary concurrency (1 remaining hourly slot, 2 concurrent creations -> strictly 1 succeeds)

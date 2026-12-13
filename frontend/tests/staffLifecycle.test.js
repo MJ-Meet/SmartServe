@@ -511,7 +511,12 @@ test('S4: AcceptInvitePage token capture, URL scrub, wrong-email recovery, accep
       accountStatus: 'profile_missing',
       refreshAccount: async () => {
         refreshCalls += 1;
-        return refreshShouldSucceed ? { accountStatus: 'active_with_restaurants' } : null;
+        return refreshShouldSucceed
+          ? {
+              accountStatus: 'active_with_restaurants',
+              memberships: [{ id: 'm-new', restaurantId: REST_A, role: 'kitchen', isActive: true }],
+            }
+          : null;
       },
       signOut: async () => {},
     });
@@ -589,6 +594,306 @@ test('S4: AcceptInvitePage token capture, URL scrub, wrong-email recovery, accep
       container2.parentNode?.removeChild(container2);
     }
   } finally {
+    container.parentNode?.removeChild(container);
+  }
+});
+
+test('S5-S10: Phase 2.4.1 URL-fragment transport, S1->S2 session replacement, User A->B result wipe, delayed /api/me, new invite preemption, and reload recovery', async () => {
+  const { createRoot } = await import('react-dom/client');
+  const { AuthContext } = await vite.ssrLoadModule('/src/context/AuthContext.jsx');
+  const { AcceptInvitePage } = await vite.ssrLoadModule('/src/pages/AcceptInvitePage.jsx');
+  const {
+    buildShareableInviteUrl,
+    clearPendingInvitationToken,
+    clearRecentAcceptedInvitation,
+    readPendingInvitationToken,
+    readRecentAcceptedInvitation,
+  } = await vite.ssrLoadModule('/src/utils/invitationFlow.js');
+
+  const TOKEN_1 = '1111111111111111111111111111111111111111111';
+  const TOKEN_2 = '2222222222222222222222222222222222222222222';
+
+  // S10: Shareable URL uses URL fragment `#token=` (never sent to HTTP server logs or Referer)
+  const shareUrl = buildShareableInviteUrl(TOKEN_1);
+  assert.equal(shareUrl, `http://localhost:5173/invite#token=${TOKEN_1}`);
+
+  window.sessionStorage.clear();
+  dom.replacedUrls.length = 0;
+
+  let acceptCalls = 0;
+  let activeAcceptDeferred = null;
+  let activeSignal = null;
+  let nextAcceptBehavior = 'deferred';
+  let refreshDeferred = null;
+
+  const acceptOverride = async (token, { signal }) => {
+    acceptCalls += 1;
+    activeSignal = signal;
+    if (nextAcceptBehavior === 'deferred') {
+      return await activeAcceptDeferred.promise;
+    }
+    if (nextAcceptBehavior === 'network-error') {
+      const err = new Error('Network connection lost');
+      err.code = 'NETWORK_ERROR';
+      throw err;
+    }
+    if (nextAcceptBehavior === 'idempotent-replay') {
+      return {
+        idempotentReplay: true,
+        profileProvisioned: false,
+        restaurant: { id: REST_A, name: 'Saffron Table', slug: 'saffron-table', isActive: true },
+        membership: { id: 'm-1', restaurantId: REST_A, role: 'waiter', isActive: true },
+        invitation: { id: 'inv-1', status: 'accepted', role: 'waiter', acceptedAt: '2026-12-13T10:00:00Z' },
+      };
+    }
+    return {
+      idempotentReplay: false,
+      profileProvisioned: true,
+      restaurant: { id: REST_A, name: `Venue for ${token.slice(0, 4)}`, slug: 'venue', isActive: true },
+      membership: { id: 'm-1', restaurantId: REST_A, role: 'kitchen', isActive: true },
+      invitation: { id: 'inv-1', status: 'accepted', role: 'kitchen', acceptedAt: '2026-12-13T10:00:00Z' },
+    };
+  };
+
+  let setAuth = null;
+  let navFn = null;
+
+  const makeAuth = ({ userId, email, sessionId, sessionEpoch, refreshFn, account = null }) => ({
+    initialized: true,
+    isAuthenticated: Boolean(userId),
+    isRecoverySession: false,
+    user: userId ? { id: userId, email, email_confirmed_at: '2026-12-10T00:00:00Z' } : null,
+    sessionId: sessionId || null,
+    sessionEpoch: sessionEpoch ?? 0,
+    account: account || (userId ? { authUser: { id: userId, email, emailConfirmed: true }, memberships: [] } : null),
+    accountStatus: userId ? 'profile_missing' : null,
+    refreshAccount: refreshFn || (async () => null),
+    signOut: async () => {},
+  });
+
+  function NavSpy() {
+    navFn = useNavigate();
+    return null;
+  }
+
+  function Harness({ initialEntry, initialAuth }) {
+    const [auth, setAuthState] = React.useState(initialAuth);
+    setAuth = setAuthState;
+    return React.createElement(
+      AuthContext.Provider,
+      { value: auth },
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: [initialEntry] },
+        React.createElement(NavSpy),
+        React.createElement(
+          Routes,
+          null,
+          React.createElement(Route, {
+            path: '/invite/:token',
+            element: React.createElement(AcceptInvitePage, { acceptInvitationOverride: acceptOverride }),
+          }),
+          React.createElement(Route, {
+            path: '/invite',
+            element: React.createElement(AcceptInvitePage, { acceptInvitationOverride: acceptOverride }),
+          })
+        )
+      )
+    );
+  }
+
+  const findBtn = (rootEl, label) =>
+    walkNodes(rootEl, (n) => n.tagName === 'BUTTON' && n.textContent.includes(label))[0];
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    // S5: Same-account S1 -> S2 session replacement during in-flight acceptance aborts & ignores delayed response/error
+    activeAcceptDeferred = createDeferred();
+    nextAcceptBehavior = 'deferred';
+    root.render(
+      React.createElement(Harness, {
+        initialEntry: `/invite#token=${TOKEN_1}`,
+        initialAuth: makeAuth({ userId: USER_A, email: 'staff@local.test', sessionId: 'sess-1', sessionEpoch: 1 }),
+      })
+    );
+
+    await waitUntil(() => container.textContent.includes('Accept invitation'));
+    assert.equal(readPendingInvitationToken(), TOKEN_1, 'URL fragment token must be captured into sessionStorage');
+    assert.ok(dom.replacedUrls.includes('/invite'), 'URL fragment token must be scrubbed via history.replaceState');
+
+    getReactProps(findBtn(container, 'Accept invitation')).onClick();
+    await waitUntil(() => Boolean(activeSignal));
+
+    // Same user replaces session S1 -> S2 (sessionEpoch 1 -> 2)
+    const staleDeferred1 = activeAcceptDeferred;
+    setAuth(makeAuth({ userId: USER_A, email: 'staff@local.test', sessionId: 'sess-2', sessionEpoch: 2 }));
+    await waitUntil(() => activeSignal.aborted === true);
+
+    // Delayed resolution of S1's acceptance MUST NOT render or wipe pending token
+    staleDeferred1.resolve({
+      restaurant: { id: REST_A, name: 'Stale S1 Venue' },
+      membership: { role: 'kitchen', isActive: true },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(!container.textContent.includes('Stale S1 Venue'), 'Delayed S1 success must never render in S2');
+    assert.equal(readPendingInvitationToken(), TOKEN_1, 'Aborted S1 acceptance must not clear pending token');
+
+    // S6 & S7: Non-null /api/me WITHOUT joined membership keeps refresh warning;
+    //          same-session TOKEN_REFRESHED preserves acceptedResult;
+    //          User A -> User B immediately clears acceptedResult;
+    //          delayed /api/me success & failure after switch are ignored!
+    nextAcceptBehavior = 'success';
+    refreshDeferred = createDeferred();
+    setAuth(
+      makeAuth({
+        userId: USER_A,
+        email: 'staff@local.test',
+        sessionId: 'sess-2',
+        sessionEpoch: 2,
+        refreshFn: async () => await refreshDeferred.promise,
+      })
+    );
+    await waitUntil(() => Boolean(findBtn(container, 'Accept invitation')));
+    getReactProps(findBtn(container, 'Accept invitation')).onClick();
+    await waitUntil(() => container.textContent.includes('Venue for 1111'));
+
+    // Resolve /api/me with a non-null payload that is MISSING REST_A membership -> MUST show warning!
+    refreshDeferred.resolve({ accountStatus: 'active_without_restaurants', memberships: [] });
+    await waitUntil(() => container.textContent.includes('Retry refresh'));
+
+    // Routine same-session token refresh (identical userId, sessionId, sessionEpoch) MUST preserve acceptedResult
+    setAuth(
+      makeAuth({
+        userId: USER_A,
+        email: 'staff@local.test',
+        sessionId: 'sess-2',
+        sessionEpoch: 2,
+        refreshFn: async () => await refreshDeferred.promise,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(container.textContent.includes('Venue for 1111'), 'Same-session token refresh must preserve acceptedResult');
+
+    // Trigger Retry refresh (deferred) and then switch User A -> User B before /api/me resolves (and test rejection too)
+    refreshDeferred = createDeferred();
+    getReactProps(findBtn(container, 'Retry refresh')).onClick();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const delayedRefreshSuccess = refreshDeferred;
+    setAuth(makeAuth({ userId: USER_B, email: 'other@local.test', sessionId: 'sess-b1', sessionEpoch: 3 }));
+    await waitUntil(() => !container.textContent.includes('Venue for 1111'));
+
+    delayedRefreshSuccess.resolve({
+      accountStatus: 'active_with_restaurants',
+      memberships: [{ restaurantId: REST_A, role: 'kitchen', isActive: true }],
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(!container.textContent.includes('Venue for 1111'), 'User A acceptedResult & delayed /api/me must never leak to User B');
+    assert.equal(readRecentAcceptedInvitation({ userId: USER_A, sessionId: 'sess-2' }), null, 'Receipt must be cleared on identity change');
+
+    // S8: Opening a NEW invitation (#token=TOKEN_2) while an older acceptance is in-flight
+    //     aborts the old request, preserves TOKEN_2, and prevents old handler from clearing TOKEN_2!
+    activeAcceptDeferred = createDeferred();
+    nextAcceptBehavior = 'deferred';
+    navFn(`/invite#token=${TOKEN_1}`);
+    await waitUntil(() => readPendingInvitationToken() === TOKEN_1 && Boolean(findBtn(container, 'Accept invitation')));
+
+    getReactProps(findBtn(container, 'Accept invitation')).onClick();
+    await waitUntil(() => Boolean(activeSignal) && !activeSignal.aborted);
+    const oldOpSignal = activeSignal;
+    const oldOpDeferred = activeAcceptDeferred;
+
+    // User opens a second invitation link before first request returns
+    navFn(`/invite#token=${TOKEN_2}`);
+    await waitUntil(() => readPendingInvitationToken() === TOKEN_2 && oldOpSignal.aborted === true);
+
+    // First operation resolves late -> MUST NOT overwrite state or wipe TOKEN_2
+    oldOpDeferred.resolve({
+      restaurant: { id: REST_B, name: 'Old Token Venue' },
+      membership: { role: 'waiter', isActive: true },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(readPendingInvitationToken(), TOKEN_2, 'Old acceptance completion must never clear newer invitation token');
+    assert.ok(!container.textContent.includes('Old Token Venue'), 'Old acceptance must not render over new invitation');
+
+    // S9: Lost network response immediately after commit -> token preserved -> Retry hits safe idempotent replay!
+    nextAcceptBehavior = 'network-error';
+    getReactProps(findBtn(container, 'Accept invitation')).onClick();
+    await waitUntil(() => container.textContent.includes('Network connection lost') && Boolean(findBtn(container, 'Try again')));
+    assert.equal(readPendingInvitationToken(), TOKEN_2, 'Transient network error must preserve token for safe retry');
+
+    nextAcceptBehavior = 'idempotent-replay';
+    setAuth(
+      makeAuth({
+        userId: USER_B,
+        email: 'other@local.test',
+        sessionId: 'sess-b1',
+        sessionEpoch: 3,
+        refreshFn: async () => ({
+          accountStatus: 'active_with_restaurants',
+          memberships: [
+            {
+              id: 'm-1',
+              restaurantId: REST_A,
+              role: 'waiter',
+              isActive: true,
+              restaurant: { id: REST_A, name: 'Saffron Table', slug: 'saffron-table', isActive: true },
+            },
+          ],
+        }),
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    // Re-click Try again (if error cleared or ready button visible)
+    const retryBtn = findBtn(container, 'Try again') || findBtn(container, 'Accept invitation');
+    getReactProps(retryBtn).onClick();
+    await waitUntil(() => container.textContent.includes('Saffron Table') && container.textContent.includes('Membership Confirmed'));
+    assert.equal(readPendingInvitationToken(), null, 'Token cleared after idempotent replay confirmation');
+
+    // Browser refresh recovery: unmount & remount on `/invite` (zero token in URL/sessionStorage)
+    // -> verifies live membership via `/api/me` and restores welcome card WITHOUT re-calling accept!
+    const callsBeforeReload = acceptCalls;
+    root.unmount();
+    const containerReload = document.createElement('div');
+    document.body.appendChild(containerReload);
+    const rootReload = createRoot(containerReload);
+    try {
+      rootReload.render(
+        React.createElement(Harness, {
+          initialEntry: '/invite',
+          initialAuth: makeAuth({
+            userId: USER_B,
+            email: 'other@local.test',
+            sessionId: 'sess-b1',
+            sessionEpoch: 3,
+            account: {
+              authUser: { id: USER_B, email: 'other@local.test', emailConfirmed: true },
+              memberships: [
+                {
+                  id: 'm-1',
+                  restaurantId: REST_A,
+                  role: 'waiter',
+                  isActive: true,
+                  restaurant: { id: REST_A, name: 'Saffron Table', slug: 'saffron-table', isActive: true },
+                },
+              ],
+            },
+          }),
+        })
+      );
+      await waitUntil(() => containerReload.textContent.includes('Saffron Table') && containerReload.textContent.includes('Enter workspace'));
+      assert.equal(acceptCalls, callsBeforeReload, 'Browser reload after acceptance must NOT re-post /api/invitations/accept');
+    } finally {
+      rootReload.unmount();
+      containerReload.parentNode?.removeChild(containerReload);
+    }
+  } finally {
+    clearPendingInvitationToken();
+    clearRecentAcceptedInvitation();
+    root.unmount();
     container.parentNode?.removeChild(container);
   }
 });

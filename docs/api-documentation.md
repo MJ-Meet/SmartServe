@@ -191,7 +191,7 @@ Staff connections authenticate via Supabase Bearer JWT (`socket.handshake.auth.t
 
 ---
 
-## Phase 2.4 — Staff Management & Invitation Endpoints
+## Phase 2.4 & 2.4.1 — Staff Management & Invitation Endpoints
 
 All endpoints below execute through the caller's user-scoped Supabase JWT client (`req.supabase`) with zero service-role usage. Raw invitation tokens are returned **once** on creation/replacement, are never logged, and are never returned by list endpoints.
 
@@ -201,13 +201,13 @@ All endpoints below execute through the caller's user-scoped Supabase JWT client
 
 | Method & Path | Purpose | Permission Scope |
 | --- | --- | --- |
-| `GET /api/restaurants/current/team` | List active and historical team members via `get_restaurant_team(uuid)` (non-PII operational fields; never leaks unrelated restaurant data). | `owner`, `manager` |
-| `PATCH /api/restaurants/current/team/:memberId/role` | Change a member's role via `update_restaurant_member_role(uuid, text)`. Body: `{ "role": "manager" \| "kitchen" \| "waiter" }`. | Owner: `manager`/`kitchen`/`waiter` (not owners or self). Manager: `kitchen`/`waiter` only. |
-| `POST /api/restaurants/current/team/:memberId/revoke` | Deactivate a member's active membership via `revoke_restaurant_member(uuid)`. | Owner: `manager`/`kitchen`/`waiter`. Manager: `kitchen`/`waiter` only. Never owners or self (use `leave_restaurant`). |
-| `GET /api/restaurants/current/invitations` | List invitations for the active restaurant via `list_restaurant_invitations(uuid)` (returns metadata & derived status `pending`/`expired`/`accepted`/`revoked`/`superseded`; never returns `token` or `token_hash`). | `owner`, `manager` |
-| `POST /api/restaurants/current/invitations` | Create a new invitation via `create_restaurant_invitation(uuid, text, text)`. Body: `{ "email": "...", "role": "manager" \| "kitchen" \| "waiter" }`. Returns `201 Created` with one-time `invitationLink` and `token`. | Owner: `manager`/`kitchen`/`waiter`. Manager: `kitchen`/`waiter` only. Owner role is forbidden. |
-| `POST /api/restaurants/current/invitations/:invitationId/revoke` | Revoke an open invitation via `revoke_restaurant_invitation(uuid)`. | Owner: any invitation. Manager: `kitchen`/`waiter` invitations only. |
-| `POST /api/restaurants/current/invitations/:invitationId/replace` | Supersede an expired invitation and mint a fresh one-time token via `replace_restaurant_invitation(uuid)`. Returns `201 Created` with one-time `invitationLink` and `token`. | Owner: any expired invitation. Manager: `kitchen`/`waiter` expired invitations only. |
+| `GET /api/restaurants/team` | List active and historical team members via `get_restaurant_team(uuid)` (non-PII operational fields; never leaks unrelated restaurant data). | `owner`, `manager` |
+| `PATCH /api/restaurants/team/:membershipId/role` | Change a member's role via `update_restaurant_member_role(uuid, uuid, text)`. Body: `{ "role": "manager" \| "kitchen" \| "waiter" }`. | Owner: `manager`/`kitchen`/`waiter` (not owners or self). Manager: `kitchen`/`waiter` only. |
+| `POST /api/restaurants/team/:membershipId/revoke` | Deactivate a member's active membership via `revoke_restaurant_member(uuid, uuid)`. | Owner: `manager`/`kitchen`/`waiter`. Manager: `kitchen`/`waiter` only. Never owners or self (use `leave_restaurant`). |
+| `GET /api/restaurants/invitations` | List invitations for the active restaurant via `list_restaurant_invitations(uuid)` (returns metadata & derived status `pending`/`expired`/`accepted`/`revoked`; never returns `token` or `token_hash`). | `owner`, `manager` |
+| `POST /api/restaurants/invitations` | Create a new invitation via `create_restaurant_invitation(uuid, text, text)`. Body: `{ "email": "...", "role": "manager" \| "kitchen" \| "waiter" }`. Returns `201 Created` with one-time `token` (frontend formats shareable URL as `/invite#token=...`). | Owner: `manager`/`kitchen`/`waiter`. Manager: `kitchen`/`waiter` only. Owner role is forbidden. |
+| `POST /api/restaurants/invitations/:id/revoke` | Revoke an open invitation via `revoke_restaurant_invitation(uuid, uuid)`. | Owner: any invitation. Manager: `kitchen`/`waiter` invitations only. |
+| `POST /api/restaurants/invitations/:id/replace` | Replace an open or expired invitation and mint a fresh one-time token via `replace_restaurant_invitation(uuid, uuid)`. Returns `201 Created` with one-time `token`. | Owner: any replaceable invitation. Manager: `kitchen`/`waiter` invitations only. |
 
 ### Account-Scoped Invitation Acceptance Route
 
@@ -215,12 +215,12 @@ All endpoints below execute through the caller's user-scoped Supabase JWT client
 
 - **Middleware chain:** `requireAuth` only (intentionally omits `requireActiveProfile` and `requireRestaurantRole` so newly registered, email-confirmed staff without a `public.profiles` row can provision their profile atomically without creating a restaurant).
 - **Required Headers:** `Authorization: Bearer <supabase_access_token>` (`X-Restaurant-Id` is not required).
-- **Request Body:** `{ "token": "<raw_invitation_token>", "fullName": "Optional Display Name" }`
-- **Behavior:** Calls `accept_restaurant_invitation(text, text)`, verifying `auth.users` email confirmation, case-insensitive exact email match against the invitation, non-expired/non-revoked/non-accepted state, profile status, and membership uniqueness. Atomically provisions `public.profiles` (if absent) and inserts or reactivates `public.restaurant_members`.
-- **Key Error Codes:**
-  - `400` (`VALIDATION_ERROR`, `INVALID_INVITATION_TOKEN`, `INVALID_INVITATION_ROLE`, `FULL_NAME_REQUIRED`, `INVITATION_NOT_EXPIRED`)
-  - `403` (`FORBIDDEN`, `INSUFFICIENT_ROLE_HIERARCHY`, `EMAIL_NOT_CONFIRMED`, `PROFILE_DEACTIVATED`, `INVITATION_EMAIL_MISMATCH`, `RESTAURANT_INACTIVE`)
-  - `404` (`INVITATION_NOT_FOUND`, `MEMBER_NOT_FOUND`)
-  - `409` (`INVITATION_ALREADY_EXISTS`, `ALREADY_RESTAURANT_MEMBER`, `INVITATION_ALREADY_ACCEPTED`, `INVITATION_ALREADY_REVOKED`, `INVITATION_SUPERSEDED`, `CONCURRENT_MODIFICATION`, `LAST_ACTIVE_OWNER_REQUIRED`)
-  - `410` (`INVITATION_EXPIRED`)
-  - `429` (`INVITATION_RESTAURANT_QUOTA_EXCEEDED`, `INVITATION_INVITER_RATE_LIMIT_EXCEEDED`)
+- **Request Body:** `{ "token": "<raw_invitation_token>" }`
+- **Behavior:** Calls 1-argument `public.accept_restaurant_invitation(p_token text)`, verifying `auth.users` account existence, non-deletion, non-ban, email confirmation, case-insensitive exact email match, live inviter Auth + profile + role authority, active restaurant, and non-deactivated profile. First-time staff profiles derive `full_name` from `auth.users.raw_user_meta_data->>'full_name'` (collected during signup) with safe fallback to the email local-part or `'SmartServe Team Member'`. Returns `201 Created` on initial acceptance and `200 OK` (`idempotentReplay: true`) on safe replay by the same active recipient.
+- **Key Error Codes (`errorHandler.js`):**
+  - `400` (`VALIDATION_ERROR`, `INVITATION_INVALID` on malformed token format)
+  - `403` (`FORBIDDEN`, `ACCOUNT_SUSPENDED`, `UNCONFIRMED_EMAIL`, `PROFILE_DEACTIVATED`, `ROLE_NOT_PERMITTED`, `INSUFFICIENT_ROLE`, `RESTAURANT_ACCESS_DENIED`, `RESTAURANT_INACTIVE`, `INVITATION_EMAIL_MISMATCH`, `INVITER_AUTHORITY_REVOKED`, `SELF_MODIFICATION_FORBIDDEN`)
+  - `404` (`INVITATION_NOT_FOUND`, `INVITATION_INVALID`, `MEMBERSHIP_NOT_FOUND`)
+  - `409` (`DUPLICATE_PENDING_INVITATION`, `ALREADY_RESTAURANT_MEMBER`, `INVITATION_ALREADY_ACCEPTED`, `MEMBERSHIP_INACTIVE`, `CONCURRENT_MODIFICATION`, `LAST_ACTIVE_OWNER_REQUIRED`)
+  - `410` (`INVITATION_EXPIRED`, `INVITATION_REVOKED`)
+  - `429` (`RESTAURANT_INVITATION_QUOTA_EXCEEDED`, `INVITER_INVITATION_QUOTA_EXCEEDED`)

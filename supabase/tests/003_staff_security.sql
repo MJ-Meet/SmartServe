@@ -362,6 +362,187 @@ BEGIN
     ASSERT v_err_hint = 'INVITER_INVITATION_QUOTA_EXCEEDED', 'Unexpected hint: ' || v_err_hint;
   END;
 
+  -- 14. Phase 2.4.1 — Authoritative auth.users enforcement across ALL 8 staff RPCs
+  --     (Banned, unconfirmed, and soft-deleted accounts MUST be blocked directly at DB boundary)
+  RESET ROLE;
+  UPDATE public.staff_invitation_policy_settings SET max_creations_per_inviter_window = 25 WHERE id = true;
+
+  -- Issue a fresh pending invite from Owner A before banning Owner A, to test revoke/replace/ban-inviter-accept
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  SET LOCAL ROLE authenticated;
+  v_res := public.create_restaurant_invitation(v_rest_a, 'm003-ban-check@local.test', 'waiter');
+  v_inv_id := (v_res -> 'invitation' ->> 'id')::uuid;
+  v_rev_token := v_res ->> 'token';
+
+  -- Also verify direct call to internal helper is denied for authenticated
+  BEGIN
+    PERFORM * FROM public.assert_eligible_auth_account(v_owner_a, true);
+    RAISE EXCEPTION 'FAIL: authenticated must not execute assert_eligible_auth_account';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  -- Direct column UPDATE (is_active) and DELETE on restaurant_members MUST FAIL
+  BEGIN
+    UPDATE public.restaurant_members SET is_active = false WHERE id = v_wtr_mem_id;
+    RAISE EXCEPTION 'FAIL: direct UPDATE(is_active) on restaurant_members must be denied';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    DELETE FROM public.restaurant_members WHERE id = v_wtr_mem_id;
+    RAISE EXCEPTION 'FAIL: direct DELETE on restaurant_members must be denied';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  -- Ban Owner A in auth.users -> EVERY SINGLE ONE of the 8 staff RPCs MUST reject with ACCOUNT_SUSPENDED
+  RESET ROLE;
+  UPDATE auth.users SET banned_until = now() + interval '1 day' WHERE id = v_owner_a;
+
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  SET LOCAL ROLE authenticated;
+
+  BEGIN
+    PERFORM * FROM public.get_restaurant_team(v_rest_a);
+    RAISE EXCEPTION 'FAIL: banned owner must not read team';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ACCOUNT_SUSPENDED', 'get_restaurant_team banned hint: ' || v_err_hint;
+  END;
+
+  BEGIN
+    PERFORM * FROM public.list_restaurant_invitations(v_rest_a);
+    RAISE EXCEPTION 'FAIL: banned owner must not list invitations';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ACCOUNT_SUSPENDED', 'list_restaurant_invitations banned hint: ' || v_err_hint;
+  END;
+
+  BEGIN
+    PERFORM public.create_restaurant_invitation(v_rest_a, 'x-ban@local.test', 'waiter');
+    RAISE EXCEPTION 'FAIL: banned owner must not create invitations';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ACCOUNT_SUSPENDED', 'create_restaurant_invitation banned hint: ' || v_err_hint;
+  END;
+
+  BEGIN
+    PERFORM public.revoke_restaurant_invitation(v_rest_a, v_inv_id);
+    RAISE EXCEPTION 'FAIL: banned owner must not revoke invitations';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ACCOUNT_SUSPENDED', 'revoke_restaurant_invitation banned hint: ' || v_err_hint;
+  END;
+
+  BEGIN
+    PERFORM public.replace_restaurant_invitation(v_rest_a, v_inv_id);
+    RAISE EXCEPTION 'FAIL: banned owner must not replace invitations';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ACCOUNT_SUSPENDED', 'replace_restaurant_invitation banned hint: ' || v_err_hint;
+  END;
+
+  BEGIN
+    PERFORM public.update_restaurant_member_role(v_rest_a, v_wtr_mem_id, 'kitchen');
+    RAISE EXCEPTION 'FAIL: banned owner must not update member roles';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ACCOUNT_SUSPENDED', 'update_restaurant_member_role banned hint: ' || v_err_hint;
+  END;
+
+  BEGIN
+    PERFORM public.revoke_restaurant_member(v_rest_a, v_wtr_mem_id);
+    RAISE EXCEPTION 'FAIL: banned owner must not revoke members';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ACCOUNT_SUSPENDED', 'revoke_restaurant_member banned hint: ' || v_err_hint;
+  END;
+
+  -- Pending invitation created by a NOW-BANNED inviter MUST fail acceptance with INVITER_AUTHORITY_REVOKED!
+  RESET ROLE;
+  INSERT INTO auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+  VALUES ('00000000-0000-4000-8000-000000003009', 'm003-ban-check@local.test', now(), '{"full_name":"Ban Check"}');
+  PERFORM set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000003009', true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.accept_restaurant_invitation(v_rev_token);
+    RAISE EXCEPTION 'FAIL: invitation from a banned inviter must fail acceptance';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'INVITER_AUTHORITY_REVOKED', 'banned inviter accept hint: ' || v_err_hint;
+  END;
+
+  -- Unban Owner A, then test unconfirmed & soft-deleted auth.users callers on get_restaurant_team
+  RESET ROLE;
+  UPDATE auth.users SET banned_until = NULL, email_confirmed_at = NULL WHERE id = v_owner_a;
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM * FROM public.get_restaurant_team(v_rest_a);
+    RAISE EXCEPTION 'FAIL: unconfirmed owner must not read team';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'UNCONFIRMED_EMAIL', 'unconfirmed team hint: ' || v_err_hint;
+  END;
+
+  RESET ROLE;
+  UPDATE auth.users SET email_confirmed_at = now(), deleted_at = now() WHERE id = v_owner_a;
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM * FROM public.list_restaurant_invitations(v_rest_a);
+    RAISE EXCEPTION 'FAIL: soft-deleted owner must not list invitations';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  -- Restore Owner A
+  RESET ROLE;
+  UPDATE auth.users SET deleted_at = NULL WHERE id = v_owner_a;
+
+  -- 15. Previously accepted invitation replay AFTER membership revocation MUST FAIL (never reactivate!)
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.revoke_restaurant_member(v_rest_a, v_wtr_mem_id);
+
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_wtr_a::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.accept_restaurant_invitation(v_wtr_token);
+    RAISE EXCEPTION 'FAIL: replaying an already-accepted invitation after revocation must fail';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'INVITATION_ALREADY_ACCEPTED', 'revoked replay hint: ' || v_err_hint;
+  END;
+
+  -- Confirm membership stayed inactive!
+  RESET ROLE;
+  PERFORM 1 FROM public.restaurant_members WHERE id = v_wtr_mem_id AND is_active = false;
+  ASSERT FOUND, 'Revoked membership must remain inactive after old invitation replay';
+
+  -- 16. Existing active member role preservation: accepting an old open invite when already active MUST NOT overwrite role
+  INSERT INTO public.restaurant_invitations (restaurant_id, recipient_email, role, token_hash, invited_by, expires_at)
+  VALUES (v_rest_a, 'm003-mgr-a@local.test', 'waiter', public.hash_invitation_token('ActiveRolePreservationToken1234567890ABCD'), v_owner_a, now() + interval '24 hours');
+  PERFORM set_config('request.jwt.claim.sub', v_mgr_a::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.accept_restaurant_invitation('ActiveRolePreservationToken1234567890ABCD');
+    RAISE EXCEPTION 'FAIL: existing active member must not have role overwritten by invitation';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+    ASSERT v_err_hint = 'ALREADY_RESTAURANT_MEMBER', 'existing member preserve hint: ' || v_err_hint;
+  END;
+  RESET ROLE;
+  PERFORM 1 FROM public.restaurant_members WHERE id = v_mgr_mem_id AND role = 'manager' AND is_active = true;
+  ASSERT FOUND, 'Existing manager role must remain unchanged';
+
+  -- 17. Audit detection sanity check: prove unauthorized grant on internal table is caught!
+  GRANT SELECT ON public.restaurant_invitations TO authenticated;
+  ASSERT pg_catalog.has_table_privilege('authenticated', 'public.restaurant_invitations', 'SELECT') = true,
+    'Simulated unexpected grant must be detectable by catalog check';
+  REVOKE SELECT ON public.restaurant_invitations FROM authenticated;
+  ASSERT pg_catalog.has_table_privilege('authenticated', 'public.restaurant_invitations', 'SELECT') = false,
+    'Revoked grant must return to clean state';
+
   RAISE NOTICE 'ALL MIGRATION 003 FUNCTIONAL SECURITY TESTS PASSED';
 END;
 $$;

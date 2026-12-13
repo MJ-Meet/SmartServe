@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowRight,
   CheckCircle2,
@@ -20,10 +20,15 @@ import { AuthAlert } from '../components/auth/AuthAlert';
 import { useAuth } from '../context/AuthContext';
 import { acceptStaffInvitation } from '../services/staffService';
 import {
-  clearPendingInvitationToken,
-  isValidInvitationTokenFormat,
+  clearPendingInvitationTokenIfMatches,
+  clearRecentAcceptedInvitation,
+  extractIncomingInvitationToken,
+  findConfirmedActiveMembership,
+  hasConfirmedActiveMembership,
   readPendingInvitationToken,
+  readRecentAcceptedInvitation,
   savePendingInvitationToken,
+  saveRecentAcceptedInvitation,
 } from '../utils/invitationFlow';
 import { getRoleMeta } from '../utils/workspaceUtils';
 
@@ -38,27 +43,39 @@ const TERMINAL_ERROR_CODES = new Set([
 
 export function AcceptInvitePage({ acceptInvitationOverride = null }) {
   const { token: routeToken } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const {
     initialized,
     isAuthenticated,
     isRecoverySession,
     user,
+    sessionId,
+    sessionEpoch,
     account,
     accountStatus,
     refreshAccount,
     signOut,
   } = useAuth();
 
+  const initialIncoming = extractIncomingInvitationToken({
+    routeToken,
+    hash: location.hash || (typeof window !== 'undefined' ? window.location?.hash : ''),
+  });
+
   const [capturedToken, setCapturedToken] = useState(() => {
-    if (routeToken && isValidInvitationTokenFormat(routeToken)) {
-      savePendingInvitationToken(routeToken);
-      return routeToken.trim();
+    if (initialIncoming.present) {
+      if (initialIncoming.valid && initialIncoming.token) {
+        savePendingInvitationToken(initialIncoming.token);
+        clearRecentAcceptedInvitation();
+        return initialIncoming.token;
+      }
+      return readPendingInvitationToken();
     }
     return readPendingInvitationToken();
   });
   const [invalidRouteToken, setInvalidRouteToken] = useState(() =>
-    Boolean(routeToken && !isValidInvitationTokenFormat(routeToken))
+    Boolean(initialIncoming.present && !initialIncoming.valid)
   );
 
   const [accepting, setAccepting] = useState(false);
@@ -67,93 +84,321 @@ export function AcceptInvitePage({ acceptInvitationOverride = null }) {
   const [refreshFailedAfterAccept, setRefreshFailedAfterAccept] = useState(false);
   const [retryingRefresh, setRetryingRefresh] = useState(false);
   const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [verifyingReceipt, setVerifyingReceipt] = useState(false);
 
   const acceptFnRef = useRef(acceptInvitationOverride || acceptStaffInvitation);
   acceptFnRef.current = acceptInvitationOverride || acceptStaffInvitation;
+  const refreshAccountRef = useRef(refreshAccount);
+  refreshAccountRef.current = refreshAccount;
+
   const abortRef = useRef(null);
-  const mountedUserIdRef = useRef(user?.id || null);
+  const opGenRef = useRef(0);
+  const liveAuthRef = useRef({
+    userId: user?.id || null,
+    sessionId: sessionId || null,
+    sessionEpoch: sessionEpoch ?? 0,
+  });
+  liveAuthRef.current = {
+    userId: user?.id || null,
+    sessionId: sessionId || null,
+    sessionEpoch: sessionEpoch ?? 0,
+  };
+  const prevAuthRef = useRef({
+    userId: user?.id || null,
+    sessionId: sessionId || null,
+    sessionEpoch: sessionEpoch ?? 0,
+  });
+  const mountedRef = useRef(true);
 
-  // Immediately capture token from URL into sessionStorage and scrub it from browser history
-  useEffect(() => {
-    if (routeToken) {
-      if (isValidInvitationTokenFormat(routeToken)) {
-        savePendingInvitationToken(routeToken);
-        setCapturedToken(routeToken.trim());
-        setInvalidRouteToken(false);
-      } else {
-        setInvalidRouteToken(true);
-      }
+  const isOperationCurrent = useCallback((expected, signal = null) => {
+    if (!mountedRef.current) return false;
+    if (signal?.aborted) return false;
+    if (opGenRef.current !== expected.opGen) return false;
+    const live = liveAuthRef.current;
+    return (
+      live.userId === expected.userId &&
+      live.sessionId === expected.sessionId &&
+      live.sessionEpoch === expected.sessionEpoch
+    );
+  }, []);
 
-      if (typeof window !== 'undefined' && window.history?.replaceState) {
-        window.history.replaceState({}, document.title, '/invite');
-      }
+  const cancelInFlightOperations = useCallback(() => {
+    opGenRef.current += 1;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
     }
-  }, [routeToken]);
+  }, []);
 
-  // Abort in-flight acceptance if user identity changes or logs out
+  // Capture token from URL fragment (#token=...) or legacy path (/invite/:token)
+  // and immediately scrub it from browser history to `/invite`.
+  // Opening a new invitation while an earlier acceptance is in-flight cancels the
+  // obsolete operation and protects the new token from being wiped by old handlers.
+  const incomingHash =
+    location.hash || (typeof window !== 'undefined' ? window.location?.hash || '' : '');
+
   useEffect(() => {
-    const prevUid = mountedUserIdRef.current;
-    const nextUid = user?.id || null;
-    if (prevUid !== nextUid) {
-      mountedUserIdRef.current = nextUid;
-      if (abortRef.current) {
-        abortRef.current.abort();
-        abortRef.current = null;
-      }
+    const incoming = extractIncomingInvitationToken({
+      routeToken,
+      hash: incomingHash,
+    });
+    if (!incoming.present) return;
+
+    cancelInFlightOperations();
+    setAccepting(false);
+    setAcceptError(null);
+    setAcceptedResult(null);
+    setRefreshFailedAfterAccept(false);
+    setRetryingRefresh(false);
+    setVerifyingReceipt(false);
+    clearRecentAcceptedInvitation();
+
+    if (incoming.valid && incoming.token) {
+      savePendingInvitationToken(incoming.token);
+      setCapturedToken(incoming.token);
+      setInvalidRouteToken(false);
+    } else {
+      setInvalidRouteToken(true);
+    }
+
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState({}, document.title, '/invite');
+    }
+  }, [routeToken, incomingHash, location.key, cancelInFlightOperations]);
+
+  // Session-bound isolation (Phase 2.3.1 architecture):
+  // Invalidate obsolete operations AND account-specific acceptance results on:
+  //   - User A -> User B transitions
+  //   - Same-account session replacement (S1 -> S2 / sessionEpoch change)
+  //   - Logout
+  // Preserves valid state across routine same-session TOKEN_REFRESHED where
+  // (userId, sessionId, sessionEpoch) remain unchanged.
+  // Preserves `capturedToken` so wrong-email -> sign out -> sign in continues cleanly.
+  useEffect(() => {
+    const prev = prevAuthRef.current;
+    const next = {
+      userId: user?.id || null,
+      sessionId: sessionId || null,
+      sessionEpoch: sessionEpoch ?? 0,
+    };
+
+    const identityChanged = prev.userId !== next.userId;
+    const sessionChanged = prev.sessionId !== next.sessionId;
+    const epochChanged = prev.sessionEpoch !== next.sessionEpoch;
+
+    if (identityChanged || sessionChanged || epochChanged) {
+      prevAuthRef.current = next;
+      cancelInFlightOperations();
       setAccepting(false);
       setAcceptError(null);
-      if (!nextUid) {
-        setAcceptedResult(null);
+      setAcceptedResult(null);
+      setRefreshFailedAfterAccept(false);
+      setRetryingRefresh(false);
+      setVerifyingReceipt(false);
+
+      if (prev.userId && (identityChanged || sessionChanged || epochChanged)) {
+        clearRecentAcceptedInvitation();
       }
     }
-  }, [user?.id]);
+  }, [user?.id, sessionId, sessionEpoch, cancelInFlightOperations]);
+
+  // Browser refresh recovery after acceptance:
+  // If no pending token exists, check for a session-bound non-secret receipt and
+  // verify actual live membership via `/api/me` without re-posting acceptance.
+  useEffect(() => {
+    if (!initialized || !isAuthenticated || !user?.id || !sessionId) return;
+    if (capturedToken || acceptedResult || acceptError || invalidRouteToken) return;
+
+    const receipt = readRecentAcceptedInvitation({ userId: user.id, sessionId });
+    if (!receipt) return;
+
+    const existingMembership = findConfirmedActiveMembership(account, receipt.restaurantId);
+    if (existingMembership) {
+      setAcceptedResult({
+        idempotentReplay: true,
+        profileProvisioned: false,
+        restaurant: {
+          id: existingMembership.restaurantId,
+          name: existingMembership.restaurant?.name || receipt.restaurantName,
+          slug: existingMembership.restaurant?.slug || receipt.restaurantSlug,
+          isActive: existingMembership.restaurant?.isActive ?? true,
+        },
+        membership: {
+          id: existingMembership.id || receipt.membershipId,
+          restaurantId: existingMembership.restaurantId,
+          role: existingMembership.role,
+          isActive: true,
+        },
+        invitation: {
+          status: 'accepted',
+          role: existingMembership.role,
+          acceptedAt: receipt.acceptedAt,
+        },
+      });
+      setRefreshFailedAfterAccept(false);
+      return;
+    }
+
+    const op = {
+      userId: user.id,
+      sessionId,
+      sessionEpoch: sessionEpoch ?? 0,
+      opGen: ++opGenRef.current,
+    };
+
+    let active = true;
+    setVerifyingReceipt(true);
+
+    (async () => {
+      try {
+        const refreshed = await refreshAccountRef.current(op.userId);
+        if (!active || !isOperationCurrent(op)) return;
+
+        const confirmed = findConfirmedActiveMembership(refreshed, receipt.restaurantId);
+        if (confirmed) {
+          setAcceptedResult({
+            idempotentReplay: true,
+            profileProvisioned: false,
+            restaurant: {
+              id: confirmed.restaurantId,
+              name: confirmed.restaurant?.name || receipt.restaurantName,
+              slug: confirmed.restaurant?.slug || receipt.restaurantSlug,
+              isActive: confirmed.restaurant?.isActive ?? true,
+            },
+            membership: {
+              id: confirmed.id || receipt.membershipId,
+              restaurantId: confirmed.restaurantId,
+              role: confirmed.role,
+              isActive: true,
+            },
+            invitation: {
+              status: 'accepted',
+              role: confirmed.role,
+              acceptedAt: receipt.acceptedAt,
+            },
+          });
+          setRefreshFailedAfterAccept(false);
+        } else if (refreshed) {
+          // Live `/api/me` succeeded and proved membership is no longer active (e.g., revoked)
+          clearRecentAcceptedInvitation();
+        } else {
+          // Transient `/api/me` failure: show safe refresh-retry without re-submitting accept
+          setAcceptedResult({
+            idempotentReplay: true,
+            profileProvisioned: false,
+            restaurant: {
+              id: receipt.restaurantId,
+              name: receipt.restaurantName,
+              slug: receipt.restaurantSlug,
+              isActive: true,
+            },
+            membership: {
+              id: receipt.membershipId,
+              restaurantId: receipt.restaurantId,
+              role: receipt.role,
+              isActive: true,
+            },
+            invitation: {
+              status: 'accepted',
+              role: receipt.role,
+              acceptedAt: receipt.acceptedAt,
+            },
+          });
+          setRefreshFailedAfterAccept(true);
+        }
+      } catch {
+        if (!active || !isOperationCurrent(op)) return;
+        setRefreshFailedAfterAccept(true);
+      } finally {
+        if (active && isOperationCurrent(op)) {
+          setVerifyingReceipt(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [
+    initialized,
+    isAuthenticated,
+    user?.id,
+    sessionId,
+    sessionEpoch,
+    account,
+    capturedToken,
+    acceptedResult,
+    acceptError,
+    invalidRouteToken,
+    isOperationCurrent,
+  ]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (abortRef.current) {
-        abortRef.current.abort();
-        abortRef.current = null;
-      }
+      mountedRef.current = false;
+      cancelInFlightOperations();
     };
-  }, []);
+  }, [cancelInFlightOperations]);
 
   const isEmailConfirmed = Boolean(account?.authUser?.emailConfirmed ?? user?.email_confirmed_at);
 
   const handleAccept = async () => {
     if (accepting || !capturedToken || !user?.id) return;
-    const initiatingUserId = user.id;
 
-    if (abortRef.current) abortRef.current.abort();
+    const initiatingToken = capturedToken;
+    cancelInFlightOperations();
     const controller = new AbortController();
     abortRef.current = controller;
+
+    const op = {
+      userId: user.id,
+      sessionId: sessionId || null,
+      sessionEpoch: sessionEpoch ?? 0,
+      opGen: opGenRef.current,
+    };
 
     setAccepting(true);
     setAcceptError(null);
     setRefreshFailedAfterAccept(false);
 
     try {
-      const result = await acceptFnRef.current(capturedToken, { signal: controller.signal });
-      if (controller.signal.aborted || mountedUserIdRef.current !== initiatingUserId) {
+      const result = await acceptFnRef.current(initiatingToken, { signal: controller.signal });
+      if (!isOperationCurrent(op, controller.signal)) {
         return;
       }
 
-      // Clear raw token from sessionStorage immediately upon acceptance
-      clearPendingInvitationToken();
-      setCapturedToken(null);
+      // Clear ONLY the token consumed by this operation (never clobber a newer token)
+      clearPendingInvitationTokenIfMatches(initiatingToken);
+      setCapturedToken((current) => (current === initiatingToken ? null : current));
       setAcceptedResult(result);
+      saveRecentAcceptedInvitation({
+        userId: op.userId,
+        sessionId: op.sessionId,
+        result,
+      });
 
+      const joinedRestaurantId = result?.restaurant?.id || null;
       try {
-        const refreshed = await refreshAccount(initiatingUserId);
-        if (!refreshed) {
+        const refreshed = await refreshAccountRef.current(op.userId);
+        if (!isOperationCurrent(op, controller.signal)) {
+          return;
+        }
+        const confirmed = joinedRestaurantId
+          ? hasConfirmedActiveMembership(refreshed, joinedRestaurantId)
+          : Boolean(refreshed);
+        if (!confirmed) {
           setRefreshFailedAfterAccept(true);
         }
       } catch {
+        if (!isOperationCurrent(op, controller.signal)) {
+          return;
+        }
         setRefreshFailedAfterAccept(true);
       }
     } catch (err) {
       if (
-        controller.signal.aborted ||
-        mountedUserIdRef.current !== initiatingUserId ||
+        !isOperationCurrent(op, controller.signal) ||
         err?.isCanceled ||
         err?.name === 'CanceledError' ||
         err?.name === 'AbortError' ||
@@ -164,30 +409,47 @@ export function AcceptInvitePage({ acceptInvitationOverride = null }) {
 
       const code = err?.code || 'INVITATION_ACCEPT_FAILED';
       if (TERMINAL_ERROR_CODES.has(code)) {
-        clearPendingInvitationToken();
-        setCapturedToken(null);
+        clearPendingInvitationTokenIfMatches(initiatingToken);
+        setCapturedToken((current) => (current === initiatingToken ? null : current));
       }
       setAcceptError({
         code,
         message: err?.message || 'Unable to accept this invitation right now.',
       });
     } finally {
-      if (!controller.signal.aborted && mountedUserIdRef.current === initiatingUserId) {
+      if (isOperationCurrent(op, controller.signal)) {
         setAccepting(false);
       }
     }
   };
 
   const handleRetryRefreshAfterAccept = async () => {
-    if (!user?.id || retryingRefresh) return;
+    if (!user?.id || retryingRefresh || !acceptedResult?.restaurant?.id) return;
+
+    const op = {
+      userId: user.id,
+      sessionId: sessionId || null,
+      sessionEpoch: sessionEpoch ?? 0,
+      opGen: ++opGenRef.current,
+    };
+    const expectedRestaurantId = acceptedResult.restaurant.id;
+
     setRetryingRefresh(true);
     try {
-      const refreshed = await refreshAccount(user.id);
-      if (refreshed) {
+      const refreshed = await refreshAccountRef.current(op.userId);
+      if (!isOperationCurrent(op)) return;
+      if (hasConfirmedActiveMembership(refreshed, expectedRestaurantId)) {
         setRefreshFailedAfterAccept(false);
+      } else {
+        setRefreshFailedAfterAccept(true);
       }
+    } catch {
+      if (!isOperationCurrent(op)) return;
+      setRefreshFailedAfterAccept(true);
     } finally {
-      setRetryingRefresh(false);
+      if (isOperationCurrent(op)) {
+        setRetryingRefresh(false);
+      }
     }
   };
 
@@ -196,22 +458,28 @@ export function AcceptInvitePage({ acceptInvitationOverride = null }) {
     try {
       // Preserve pending invitation token in sessionStorage so the invited user can sign in cleanly
       const tokenToKeep = capturedToken;
+      cancelInFlightOperations();
+      clearRecentAcceptedInvitation();
       await signOut();
       if (tokenToKeep) {
         savePendingInvitationToken(tokenToKeep);
       }
       navigate('/login?next=/invite', { replace: true });
     } finally {
-      setSwitchingAccount(false);
+      if (mountedRef.current) {
+        setSwitchingAccount(false);
+      }
     }
   };
 
-  if (!initialized) {
+  if (!initialized || verifyingReceipt) {
     return (
       <div className="flex min-h-[70vh] items-center justify-center px-6" role="status">
         <div className="flex flex-col items-center gap-3 text-center">
           <Loader2 className="h-6 w-6 animate-spin text-brand" aria-hidden="true" />
-          <p className="text-sm font-medium text-ink-secondary">Checking session...</p>
+          <p className="text-sm font-medium text-ink-secondary">
+            {verifyingReceipt ? 'Verifying restaurant membership...' : 'Checking session...'}
+          </p>
         </div>
       </div>
     );
@@ -266,8 +534,8 @@ export function AcceptInvitePage({ acceptInvitationOverride = null }) {
                   <AuthAlert tone="warning" title="Membership created — refresh needed">
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <span>
-                        Your team membership was created, but refreshing your account summary
-                        temporarily failed. Retry refresh without re-accepting.
+                        Your team membership was created, but confirming your updated workspace
+                        list temporarily failed. Retry refresh without re-accepting.
                       </span>
                       <Button
                         type="button"

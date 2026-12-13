@@ -260,6 +260,27 @@ test('P24-E2E: Full Owner -> Manager -> Kitchen invitation, role update, revocat
   });
   assert.equal(revokedWs.status, 403);
 
+  // 8b. Phase 2.4.1 — Replaying an already-accepted invitation AFTER membership revocation
+  //     MUST fail with 409 INVITATION_ALREADY_ACCEPTED and NEVER reactivate membership!
+  const replayAfterRevoke = await fetch(`${baseUrl}/api/invitations/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${kitchen.token}` },
+    body: JSON.stringify({ token: newKitToken }),
+  });
+  assert.equal(replayAfterRevoke.status, 409);
+  assert.equal((await replayAfterRevoke.json()).error.code, 'INVITATION_ALREADY_ACCEPTED');
+
+  // 8c. Phase 2.4.1 — Safe idempotent replay for an ACTIVE recipient (simulating lost response + retry)
+  const mgrReplay = await fetch(`${baseUrl}/api/invitations/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${manager.token}` },
+    body: JSON.stringify({ token: invMgrToken }),
+  });
+  assert.equal(mgrReplay.status, 200);
+  const mgrReplayJson = await mgrReplay.json();
+  assert.equal(mgrReplayJson.data.idempotentReplay, true);
+  assert.equal(mgrReplayJson.data.membership.role, 'manager');
+
   // 9. Owner creates Restaurant 2 -> Restaurant 2 team directory is strictly isolated (only Owner!)
   const r2Onboard = await fetch(`${baseUrl}/api/restaurants/onboard`, {
     method: 'POST',

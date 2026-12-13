@@ -89,6 +89,8 @@ $$;
 --    All Migration 001 triggers (trg_10, trg_20, trg_30, trg_40) remain intact.
 -- ----------------------------------------------------------------------------
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.restaurant_members FROM PUBLIC, anon, authenticated;
+REVOKE INSERT (restaurant_id, user_id, role, is_active) ON public.restaurant_members FROM PUBLIC, anon, authenticated;
+REVOKE UPDATE (role, is_active) ON public.restaurant_members FROM PUBLIC, anon, authenticated;
 
 DROP POLICY IF EXISTS restaurant_members_insert_by_hierarchy ON public.restaurant_members;
 DROP POLICY IF EXISTS restaurant_members_update_by_hierarchy ON public.restaurant_members;
@@ -287,13 +289,76 @@ AS $$
     (p_actor_role = 'manager' AND p_target_role IN ('kitchen', 'waiter'));
 $$;
 
+CREATE FUNCTION public.assert_eligible_auth_account(
+  p_user_id            uuid,
+  p_require_confirmed  boolean DEFAULT true
+)
+RETURNS TABLE (
+  email           text,
+  full_name_meta  text
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_email            text;
+  v_email_confirmed  timestamptz;
+  v_deleted_at       timestamptz;
+  v_banned_until     timestamptz;
+  v_full_name_meta   text;
+BEGIN
+  IF p_user_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required'
+      USING ERRCODE = '42501';
+  END IF;
+
+  SELECT
+    u.email,
+    u.email_confirmed_at,
+    u.deleted_at,
+    u.banned_until,
+    NULLIF(pg_catalog.btrim(COALESCE(u.raw_user_meta_data ->> 'full_name', '')), '')
+  INTO
+    v_email,
+    v_email_confirmed,
+    v_deleted_at,
+    v_banned_until,
+    v_full_name_meta
+  FROM auth.users AS u
+  WHERE u.id = p_user_id;
+
+  IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Authenticated user record not found'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF v_banned_until IS NOT NULL AND v_banned_until > pg_catalog.clock_timestamp() THEN
+    RAISE EXCEPTION 'Suspended accounts cannot access restaurant staff operations'
+      USING ERRCODE = '42501',
+            HINT = 'ACCOUNT_SUSPENDED';
+  END IF;
+
+  IF p_require_confirmed AND v_email_confirmed IS NULL THEN
+    RAISE EXCEPTION 'Please confirm your email address before continuing'
+      USING ERRCODE = '42501',
+            HINT = 'UNCONFIRMED_EMAIL';
+  END IF;
+
+  RETURN QUERY SELECT v_email, v_full_name_meta;
+END;
+$$;
+
 ALTER FUNCTION public.generate_invitation_token() OWNER TO postgres;
 ALTER FUNCTION public.hash_invitation_token(text) OWNER TO postgres;
 ALTER FUNCTION public.can_actor_manage_staff_role(text, text) OWNER TO postgres;
+ALTER FUNCTION public.assert_eligible_auth_account(uuid, boolean) OWNER TO postgres;
 
 REVOKE ALL ON FUNCTION public.generate_invitation_token() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hash_invitation_token(text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.can_actor_manage_staff_role(text, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.assert_eligible_auth_account(uuid, boolean) FROM PUBLIC, anon, authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 8. RPC: public.create_restaurant_invitation(uuid, text, text)
@@ -316,9 +381,6 @@ AS $$
 DECLARE
   v_caller_id           uuid := auth.uid();
   v_auth_email          text;
-  v_email_confirmed     timestamptz;
-  v_deleted_at          timestamptz;
-  v_banned_until        timestamptz;
   v_profile_active      boolean;
   v_caller_role         text;
   v_clean_email         text;
@@ -361,28 +423,10 @@ BEGIN
             HINT = 'ROLE_NOT_PERMITTED';
   END IF;
 
-  -- Authoritative auth.users check
-  SELECT u.email, u.email_confirmed_at, u.deleted_at, u.banned_until
-  INTO v_auth_email, v_email_confirmed, v_deleted_at, v_banned_until
-  FROM auth.users AS u
-  WHERE u.id = v_caller_id;
-
-  IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
-    RAISE EXCEPTION 'Authenticated user record not found'
-      USING ERRCODE = '42501';
-  END IF;
-
-  IF v_banned_until IS NOT NULL AND v_banned_until > pg_catalog.clock_timestamp() THEN
-    RAISE EXCEPTION 'Suspended accounts cannot create staff invitations'
-      USING ERRCODE = '42501',
-            HINT = 'ACCOUNT_SUSPENDED';
-  END IF;
-
-  IF v_email_confirmed IS NULL THEN
-    RAISE EXCEPTION 'Confirm your email address before inviting staff'
-      USING ERRCODE = '42501',
-            HINT = 'UNCONFIRMED_EMAIL';
-  END IF;
+  -- Authoritative auth.users check (pre-lock)
+  SELECT a.email
+  INTO v_auth_email
+  FROM public.assert_eligible_auth_account(v_caller_id, true) AS a;
 
   -- Pre-lock authorization check (prevents non-members from locking other tenants)
   SELECT p.is_active
@@ -449,7 +493,17 @@ BEGIN
             HINT = 'RESTAURANT_INACTIVE';
   END IF;
 
-  -- Lock order step 3: post-lock re-verify caller membership & profile
+  -- Lock order step 3: post-lock re-verify authoritative auth.users, profile, and membership
+  SELECT a.email
+  INTO v_auth_email
+  FROM public.assert_eligible_auth_account(v_caller_id, true) AS a;
+
+  IF pg_catalog.lower(pg_catalog.btrim(COALESCE(v_auth_email, ''))) = v_clean_email THEN
+    RAISE EXCEPTION 'You cannot invite your own email address to a restaurant you already belong to'
+      USING ERRCODE = 'P0001',
+            HINT = 'ALREADY_RESTAURANT_MEMBER';
+  END IF;
+
   SELECT p.is_active
   INTO v_profile_active
   FROM public.profiles AS p
@@ -640,7 +694,9 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  -- Pre-lock access verification
+  -- Pre-lock authoritative auth.users + profile + membership verification
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
   SELECT p.is_active INTO v_profile_active
   FROM public.profiles AS p WHERE p.id = v_caller_id;
   IF NOT FOUND OR v_profile_active = false THEN
@@ -658,7 +714,7 @@ BEGIN
       USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
   END IF;
 
-  -- Lock order: restaurants -> restaurant_invitations
+  -- Lock order: restaurants -> profiles -> restaurant_members -> restaurant_invitations
   UPDATE public.restaurants
   SET updated_at = pg_catalog.clock_timestamp()
   WHERE id = p_restaurant_id
@@ -667,6 +723,19 @@ BEGIN
   IF NOT FOUND OR v_restaurant.is_active = false THEN
     RAISE EXCEPTION 'Restaurant is inactive or unavailable'
       USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
+  END IF;
+
+  -- Post-lock re-verification of authoritative auth.users, profile, and membership
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
+  SELECT p.is_active INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = v_caller_id
+  FOR SHARE;
+
+  IF NOT FOUND OR v_profile_active = false THEN
+    RAISE EXCEPTION 'Active user profile required'
+      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
   END IF;
 
   SELECT rm.role INTO v_caller_role
@@ -755,15 +824,13 @@ SET search_path = ''
 AS $$
 DECLARE
   v_caller_id       uuid := auth.uid();
-  v_email_confirmed timestamptz;
-  v_deleted_at      timestamptz;
-  v_banned_until    timestamptz;
   v_profile_active  boolean;
   v_caller_role     text;
   v_restaurant      public.restaurants;
   v_policy          public.staff_invitation_policy_settings;
   v_old_inv         public.restaurant_invitations;
   v_new_inv         public.restaurant_invitations;
+  v_existing_member boolean;
   v_now             timestamptz;
   v_pending_count   integer;
   v_recent_count    integer;
@@ -780,21 +847,8 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  SELECT u.email_confirmed_at, u.deleted_at, u.banned_until
-  INTO v_email_confirmed, v_deleted_at, v_banned_until
-  FROM auth.users AS u WHERE u.id = v_caller_id;
-
-  IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
-    RAISE EXCEPTION 'Authenticated user record not found' USING ERRCODE = '42501';
-  END IF;
-  IF v_banned_until IS NOT NULL AND v_banned_until > pg_catalog.clock_timestamp() THEN
-    RAISE EXCEPTION 'Suspended accounts cannot replace invitations'
-      USING ERRCODE = '42501', HINT = 'ACCOUNT_SUSPENDED';
-  END IF;
-  IF v_email_confirmed IS NULL THEN
-    RAISE EXCEPTION 'Confirm your email address first'
-      USING ERRCODE = '42501', HINT = 'UNCONFIRMED_EMAIL';
-  END IF;
+  -- Pre-lock authoritative auth.users + profile + membership check
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
 
   SELECT p.is_active INTO v_profile_active
   FROM public.profiles AS p WHERE p.id = v_caller_id;
@@ -813,7 +867,7 @@ BEGIN
       USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
   END IF;
 
-  -- Lock order: inviter_quotas -> restaurants -> restaurant_members -> restaurant_invitations
+  -- Lock order: inviter_quotas -> restaurants -> profiles -> restaurant_members -> restaurant_invitations
   INSERT INTO public.staff_invitation_inviter_quotas (user_id)
   VALUES (v_caller_id)
   ON CONFLICT (user_id) DO NOTHING;
@@ -830,6 +884,19 @@ BEGIN
   IF NOT FOUND OR v_restaurant.is_active = false THEN
     RAISE EXCEPTION 'Restaurant is inactive or unavailable'
       USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
+  END IF;
+
+  -- Post-lock re-verification of authoritative auth.users, profile, and membership
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
+  SELECT p.is_active INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = v_caller_id
+  FOR SHARE;
+
+  IF NOT FOUND OR v_profile_active = false THEN
+    RAISE EXCEPTION 'Active user profile required'
+      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
   END IF;
 
   SELECT rm.role INTO v_caller_role
@@ -863,6 +930,22 @@ BEGIN
   IF v_old_inv.accepted_at IS NOT NULL THEN
     RAISE EXCEPTION 'Accepted invitations cannot be replaced'
       USING ERRCODE = 'P0001', HINT = 'INVITATION_ALREADY_ACCEPTED';
+  END IF;
+
+  -- Ensure recipient is not already an active member of this restaurant
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.restaurant_members AS rm
+    JOIN auth.users AS u ON u.id = rm.user_id
+    WHERE rm.restaurant_id = p_restaurant_id
+      AND rm.is_active = true
+      AND pg_catalog.lower(pg_catalog.btrim(COALESCE(u.email, ''))) = v_old_inv.recipient_email
+  )
+  INTO v_existing_member;
+
+  IF v_existing_member THEN
+    RAISE EXCEPTION 'This email already belongs to an active member of this restaurant'
+      USING ERRCODE = 'P0001', HINT = 'ALREADY_RESTAURANT_MEMBER';
   END IF;
 
   v_now := pg_catalog.clock_timestamp();
@@ -1012,9 +1095,6 @@ AS $$
 DECLARE
   v_caller_id           uuid := auth.uid();
   v_auth_email          text;
-  v_email_confirmed     timestamptz;
-  v_deleted_at          timestamptz;
-  v_banned_until        timestamptz;
   v_meta_full_name      text;
   v_clean_token         text;
   v_token_hash          text;
@@ -1022,6 +1102,7 @@ DECLARE
   v_inv_rest_id         uuid;
   v_restaurant          public.restaurants;
   v_inv                 public.restaurant_invitations;
+  v_inviter_auth_ok     boolean;
   v_inviter_role        text;
   v_inviter_prof_active boolean;
   v_profile             public.profiles;
@@ -1041,35 +1122,14 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'INVITATION_INVALID';
   END IF;
 
-  -- Authoritative auth.users verification
-  SELECT
-    u.email,
-    u.email_confirmed_at,
-    u.deleted_at,
-    u.banned_until,
-    NULLIF(pg_catalog.btrim(COALESCE(u.raw_user_meta_data ->> 'full_name', '')), '')
-  INTO v_auth_email, v_email_confirmed, v_deleted_at, v_banned_until, v_meta_full_name
-  FROM auth.users AS u
-  WHERE u.id = v_caller_id;
-
-  IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
-    RAISE EXCEPTION 'Authenticated user record not found'
-      USING ERRCODE = '42501';
-  END IF;
-
-  IF v_banned_until IS NOT NULL AND v_banned_until > pg_catalog.clock_timestamp() THEN
-    RAISE EXCEPTION 'Suspended accounts cannot accept restaurant invitations'
-      USING ERRCODE = '42501', HINT = 'ACCOUNT_SUSPENDED';
-  END IF;
+  -- Pre-lock authoritative auth.users verification
+  SELECT a.email, a.full_name_meta
+  INTO v_auth_email, v_meta_full_name
+  FROM public.assert_eligible_auth_account(v_caller_id, true) AS a;
 
   IF v_auth_email IS NULL OR pg_catalog.btrim(v_auth_email) = '' THEN
     RAISE EXCEPTION 'A valid account email is required to accept an invitation'
       USING ERRCODE = '22023';
-  END IF;
-
-  IF v_email_confirmed IS NULL THEN
-    RAISE EXCEPTION 'Please confirm your email address before accepting this invitation'
-      USING ERRCODE = '42501', HINT = 'UNCONFIRMED_EMAIL';
   END IF;
 
   v_token_hash := public.hash_invitation_token(v_clean_token);
@@ -1105,6 +1165,16 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'This invitation link is invalid or no longer available'
       USING ERRCODE = 'P0001', HINT = 'INVITATION_INVALID';
+  END IF;
+
+  -- Post-lock re-verification of recipient authoritative auth.users state
+  SELECT a.email, a.full_name_meta
+  INTO v_auth_email, v_meta_full_name
+  FROM public.assert_eligible_auth_account(v_caller_id, true) AS a;
+
+  IF v_auth_email IS NULL OR pg_catalog.btrim(v_auth_email) = '' THEN
+    RAISE EXCEPTION 'A valid account email is required to accept an invitation'
+      USING ERRCODE = '22023';
   END IF;
 
   v_now := pg_catalog.clock_timestamp();
@@ -1182,17 +1252,27 @@ BEGIN
       USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
   END IF;
 
-  -- Policy: verify inviter still holds active authority for this target role
+  -- Policy: verify inviter still holds live authoritative Auth account eligibility,
+  -- active profile, and active authority for this target role at decision time.
   IF v_inv.invited_by IS NULL THEN
     RAISE EXCEPTION 'The administrator who issued this invitation no longer has authority for this restaurant'
       USING ERRCODE = '42501', HINT = 'INVITER_AUTHORITY_REVOKED';
   END IF;
 
+  SELECT EXISTS (
+    SELECT 1
+    FROM auth.users AS u
+    WHERE u.id = v_inv.invited_by
+      AND u.deleted_at IS NULL
+      AND u.email_confirmed_at IS NOT NULL
+      AND (u.banned_until IS NULL OR u.banned_until <= v_now)
+  )
+  INTO v_inviter_auth_ok;
+
   SELECT p.is_active
   INTO v_inviter_prof_active
   FROM public.profiles AS p
-  WHERE p.id = v_inv.invited_by
-  FOR SHARE;
+  WHERE p.id = v_inv.invited_by;
 
   SELECT rm.role
   INTO v_inviter_role
@@ -1202,7 +1282,8 @@ BEGIN
     AND rm.is_active = true
   FOR SHARE;
 
-  IF COALESCE(v_inviter_prof_active, false) = false
+  IF COALESCE(v_inviter_auth_ok, false) = false
+     OR COALESCE(v_inviter_prof_active, false) = false
      OR v_inviter_role IS NULL
      OR NOT public.can_actor_manage_staff_role(v_inviter_role, v_inv.role) THEN
     RAISE EXCEPTION 'The administrator who issued this invitation is no longer authorized to grant this role'
@@ -1338,6 +1419,9 @@ BEGIN
     RAISE EXCEPTION 'restaurant_id is required' USING ERRCODE = '22023';
   END IF;
 
+  -- Authoritative auth.users verification
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
   SELECT p.is_active INTO v_profile_active
   FROM public.profiles AS p WHERE p.id = v_caller_id;
   IF NOT FOUND OR v_profile_active = false THEN
@@ -1427,6 +1511,9 @@ BEGIN
   IF p_restaurant_id IS NULL THEN
     RAISE EXCEPTION 'restaurant_id is required' USING ERRCODE = '22023';
   END IF;
+
+  -- Authoritative auth.users verification
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
 
   SELECT p.is_active INTO v_profile_active
   FROM public.profiles AS p WHERE p.id = v_caller_id;
@@ -1519,7 +1606,9 @@ BEGIN
       USING ERRCODE = '42501', HINT = 'ROLE_NOT_PERMITTED';
   END IF;
 
-  -- Pre-lock access check
+  -- Pre-lock authoritative auth.users + profile + membership check
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
   SELECT p.is_active INTO v_profile_active
   FROM public.profiles AS p WHERE p.id = v_caller_id;
   IF NOT FOUND OR v_profile_active = false THEN
@@ -1537,7 +1626,7 @@ BEGIN
       USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
   END IF;
 
-  -- Lock order: restaurants -> restaurant_members
+  -- Lock order: restaurants -> profiles -> restaurant_members
   UPDATE public.restaurants
   SET updated_at = pg_catalog.clock_timestamp()
   WHERE id = p_restaurant_id
@@ -1546,6 +1635,19 @@ BEGIN
   IF NOT FOUND OR v_restaurant.is_active = false THEN
     RAISE EXCEPTION 'Restaurant is currently inactive'
       USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
+  END IF;
+
+  -- Post-lock re-verification of authoritative auth.users & profile
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
+  SELECT p.is_active INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = v_caller_id
+  FOR SHARE;
+
+  IF NOT FOUND OR v_profile_active = false THEN
+    RAISE EXCEPTION 'Active user profile required'
+      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
   END IF;
 
   -- Deterministic lock order on restaurant_members by id (prevents deadlock)
@@ -1655,6 +1757,9 @@ BEGIN
     RAISE EXCEPTION 'restaurant_id and membership_id are required' USING ERRCODE = '22023';
   END IF;
 
+  -- Pre-lock authoritative auth.users + profile + membership check
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
   SELECT p.is_active INTO v_profile_active
   FROM public.profiles AS p WHERE p.id = v_caller_id;
   IF NOT FOUND OR v_profile_active = false THEN
@@ -1672,7 +1777,7 @@ BEGIN
       USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
   END IF;
 
-  -- Lock order: restaurants -> restaurant_members (sorted by id)
+  -- Lock order: restaurants -> profiles -> restaurant_members (sorted by id)
   UPDATE public.restaurants
   SET updated_at = pg_catalog.clock_timestamp()
   WHERE id = p_restaurant_id
@@ -1681,6 +1786,19 @@ BEGIN
   IF NOT FOUND OR v_restaurant.is_active = false THEN
     RAISE EXCEPTION 'Restaurant is currently inactive'
       USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
+  END IF;
+
+  -- Post-lock re-verification of authoritative auth.users & profile
+  PERFORM 1 FROM public.assert_eligible_auth_account(v_caller_id, true);
+
+  SELECT p.is_active INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = v_caller_id
+  FOR SHARE;
+
+  IF NOT FOUND OR v_profile_active = false THEN
+    RAISE EXCEPTION 'Active user profile required'
+      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
   END IF;
 
   PERFORM 1
@@ -1805,10 +1923,11 @@ BEGIN
       ('public.list_restaurant_invitations(uuid)',               true,  true),
       ('public.update_restaurant_member_role(uuid, uuid, text)', true,  true),
       ('public.revoke_restaurant_member(uuid, uuid)',            true,  true),
-      -- Migration 003 Internal Helpers (3)
+      -- Migration 003 Internal Helpers (4)
       ('public.generate_invitation_token()',                     false, false),
       ('public.hash_invitation_token(text)',                     false, false),
-      ('public.can_actor_manage_staff_role(text, text)',         false, false)
+      ('public.can_actor_manage_staff_role(text, text)',         false, false),
+      ('public.assert_eligible_auth_account(uuid, boolean)',     false, false)
   ),
   resolved AS (
     SELECT
@@ -1903,11 +2022,31 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
-  -- Confirm restaurant_members direct INSERT/UPDATE revoked from authenticated & all M003 tables locked down
+  -- Confirm restaurant_members direct table AND column INSERT/UPDATE/DELETE revoked from PUBLIC/anon/authenticated
   IF pg_catalog.has_table_privilege('authenticated', 'public.restaurant_members', 'INSERT')
      OR pg_catalog.has_table_privilege('authenticated', 'public.restaurant_members', 'UPDATE')
-     OR pg_catalog.has_table_privilege('authenticated', 'public.restaurant_members', 'DELETE') THEN
-    RAISE EXCEPTION 'Direct authenticated mutation privileges still exist on public.restaurant_members'
+     OR pg_catalog.has_table_privilege('authenticated', 'public.restaurant_members', 'DELETE')
+     OR NOT pg_catalog.has_table_privilege('authenticated', 'public.restaurant_members', 'SELECT')
+     OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_attribute AS a
+       WHERE a.attrelid = 'public.restaurant_members'::regclass
+         AND a.attnum > 0
+         AND NOT a.attisdropped
+         AND (
+           pg_catalog.has_column_privilege('authenticated', a.attrelid, a.attnum, 'INSERT,UPDATE')
+           OR pg_catalog.has_column_privilege('anon', a.attrelid, a.attnum, 'SELECT,INSERT,UPDATE')
+           OR (
+             a.attacl IS NOT NULL
+             AND EXISTS (
+               SELECT 1
+               FROM pg_catalog.aclexplode(a.attacl) AS acl
+               WHERE acl.grantee = 0
+             )
+           )
+         )
+     ) THEN
+    RAISE EXCEPTION 'Direct table or column mutation privileges still exist on public.restaurant_members'
       USING ERRCODE = 'P0001';
   END IF;
 
