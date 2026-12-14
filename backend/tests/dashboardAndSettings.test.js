@@ -271,3 +271,101 @@ test('Dashboard & Settings Express endpoints enforce Owner/Manager/Kitchen/Waite
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('dashboard.service fails closed on missing settingsVersion, missing metrics, or mismatched restaurant ID', async () => {
+  const { getRestaurantDashboard, updateRestaurantSettings } = await import(
+    '../src/services/dashboard.service.js'
+  );
+
+  const mockRpc = (data) => ({
+    rpc: async () => ({ data, error: null }),
+  });
+
+  // Missing settingsVersion must fail closed (never fabricate 1)
+  await assert.rejects(
+    () =>
+      getRestaurantDashboard({
+        supabase: mockRpc({
+          callerRole: 'owner',
+          restaurant: {
+            id: REST_A,
+            name: 'Spice Garden',
+            slug: 'spice-garden',
+            currency: 'INR',
+            timezone: 'Asia/Kolkata',
+            taxRatePercent: 5,
+            isActive: true,
+            settingsVersion: null,
+          },
+          metrics: {
+            activeTeamCount: 2,
+            ownerCount: 1,
+            managerCount: 1,
+            kitchenCount: 0,
+            waiterCount: 0,
+            revokedMemberCount: 0,
+            pendingInvitationsCount: 0,
+          },
+        }),
+        restaurantId: REST_A,
+      }),
+    (err) => err?.statusCode === 502 && err?.code === 'INVALID_DATABASE_RESPONSE'
+  );
+
+  // Missing metric must fail closed (never fabricate 0)
+  await assert.rejects(
+    () =>
+      getRestaurantDashboard({
+        supabase: mockRpc({
+          callerRole: 'owner',
+          restaurant: {
+            id: REST_A,
+            name: 'Spice Garden',
+            slug: 'spice-garden',
+            currency: 'INR',
+            timezone: 'Asia/Kolkata',
+            taxRatePercent: 5,
+            isActive: true,
+            settingsVersion: 2,
+          },
+          metrics: {
+            activeTeamCount: 2,
+            ownerCount: 1,
+            managerCount: 1,
+            kitchenCount: 0,
+            waiterCount: 0,
+            revokedMemberCount: 0,
+            pendingInvitationsCount: null,
+          },
+        }),
+        restaurantId: REST_A,
+      }),
+    (err) => err?.statusCode === 502 && err?.code === 'INVALID_DATABASE_RESPONSE'
+  );
+
+  // Mismatched restaurant ID on update must fail closed
+  await assert.rejects(
+    () =>
+      updateRestaurantSettings({
+        supabase: mockRpc({
+          id: '99999999-9999-4999-8999-999999999999',
+          name: 'Wrong Venue',
+          slug: 'wrong-venue',
+          currency: 'INR',
+          timezone: 'Asia/Kolkata',
+          taxRatePercent: 5,
+          isActive: true,
+          settingsVersion: 3,
+        }),
+        restaurantId: REST_A,
+        payload: {
+          settingsVersion: 2,
+          name: 'Spice Garden',
+          currency: 'INR',
+          timezone: 'Asia/Kolkata',
+          taxRatePercent: 5,
+        },
+      }),
+    (err) => err?.statusCode === 502 && err?.code === 'INVALID_DATABASE_RESPONSE'
+  );
+});

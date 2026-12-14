@@ -284,6 +284,39 @@ export const validateAndNormalizeSettingsPayload = (body) => {
   };
 };
 
+const assertPositiveInteger = (value, fieldName) => {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    throw new AppError(`Authoritative ${fieldName} is missing from database response`, 502, 'INVALID_DATABASE_RESPONSE');
+  }
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1) {
+    throw new AppError(`Authoritative ${fieldName} is invalid`, 502, 'INVALID_DATABASE_RESPONSE');
+  }
+  return num;
+};
+
+const assertNonNegativeInteger = (value, fieldName) => {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    throw new AppError(`Authoritative ${fieldName} metric is missing from database response`, 502, 'INVALID_DATABASE_RESPONSE');
+  }
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 0) {
+    throw new AppError(`Authoritative ${fieldName} metric is invalid`, 502, 'INVALID_DATABASE_RESPONSE');
+  }
+  return num;
+};
+
+const assertValidTaxRate = (value) => {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    throw new AppError('Authoritative taxRatePercent is missing from database response', 502, 'INVALID_DATABASE_RESPONSE');
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    throw new AppError('Authoritative taxRatePercent is invalid', 502, 'INVALID_DATABASE_RESPONSE');
+  }
+  return num;
+};
+
 export const getRestaurantDashboard = async ({ supabase, restaurantId }) => {
   const { data, error } = await supabase.rpc('get_restaurant_dashboard_summary', {
     p_restaurant_id: restaurantId,
@@ -291,6 +324,10 @@ export const getRestaurantDashboard = async ({ supabase, restaurantId }) => {
 
   if (error) {
     throw error;
+  }
+
+  if (!data || typeof data !== 'object' || !data.restaurant || data.restaurant.id !== restaurantId) {
+    throw new AppError('Verified restaurant dashboard payload did not match the requested workspace', 502, 'INVALID_DATABASE_RESPONSE');
   }
 
   const restaurant = {
@@ -309,21 +346,25 @@ export const getRestaurantDashboard = async ({ supabase, restaurantId }) => {
     },
     currency: data.restaurant.currency,
     timezone: data.restaurant.timezone,
-    taxRatePercent: Number(data.restaurant.taxRatePercent ?? 0),
+    taxRatePercent: assertValidTaxRate(data.restaurant.taxRatePercent),
     isActive: Boolean(data.restaurant.isActive),
-    settingsVersion: Number(data.restaurant.settingsVersion ?? 1),
+    settingsVersion: assertPositiveInteger(data.restaurant.settingsVersion, 'settingsVersion'),
     createdAt: data.restaurant.createdAt ?? null,
     updatedAt: data.restaurant.updatedAt ?? null,
   };
 
+  if (!data.metrics || typeof data.metrics !== 'object') {
+    throw new AppError('Authoritative dashboard metrics are missing from database response', 502, 'INVALID_DATABASE_RESPONSE');
+  }
+
   const metrics = {
-    activeTeamCount: Number(data.metrics?.activeTeamCount ?? 0),
-    ownerCount: Number(data.metrics?.ownerCount ?? 0),
-    managerCount: Number(data.metrics?.managerCount ?? 0),
-    kitchenCount: Number(data.metrics?.kitchenCount ?? 0),
-    waiterCount: Number(data.metrics?.waiterCount ?? 0),
-    revokedMemberCount: Number(data.metrics?.revokedMemberCount ?? 0),
-    pendingInvitationsCount: Number(data.metrics?.pendingInvitationsCount ?? 0),
+    activeTeamCount: assertNonNegativeInteger(data.metrics.activeTeamCount, 'activeTeamCount'),
+    ownerCount: assertNonNegativeInteger(data.metrics.ownerCount, 'ownerCount'),
+    managerCount: assertNonNegativeInteger(data.metrics.managerCount, 'managerCount'),
+    kitchenCount: assertNonNegativeInteger(data.metrics.kitchenCount, 'kitchenCount'),
+    waiterCount: assertNonNegativeInteger(data.metrics.waiterCount, 'waiterCount'),
+    revokedMemberCount: assertNonNegativeInteger(data.metrics.revokedMemberCount, 'revokedMemberCount'),
+    pendingInvitationsCount: assertNonNegativeInteger(data.metrics.pendingInvitationsCount, 'pendingInvitationsCount'),
   };
 
   const { profileCompleteness, readiness } = computeOperationalReadiness(restaurant, metrics);
@@ -365,6 +406,10 @@ export const updateRestaurantSettings = async ({ supabase, restaurantId, payload
     throw error;
   }
 
+  if (!data || typeof data !== 'object' || data.id !== restaurantId) {
+    throw new AppError('Updated restaurant settings payload did not match the requested workspace', 502, 'INVALID_DATABASE_RESPONSE');
+  }
+
   return {
     restaurant: {
       id: data.id,
@@ -382,9 +427,9 @@ export const updateRestaurantSettings = async ({ supabase, restaurantId, payload
       },
       currency: data.currency,
       timezone: data.timezone,
-      taxRatePercent: Number(data.taxRatePercent ?? 0),
+      taxRatePercent: assertValidTaxRate(data.taxRatePercent),
       isActive: Boolean(data.isActive),
-      settingsVersion: Number(data.settingsVersion ?? 1),
+      settingsVersion: assertPositiveInteger(data.settingsVersion, 'settingsVersion'),
       createdAt: data.createdAt ?? null,
       updatedAt: data.updatedAt ?? null,
     },

@@ -21,6 +21,7 @@ import { ArchitecturalVisualFrame } from '../components/dashboard/ArchitecturalV
 import { ConfirmActionDialog } from '../components/team/ConfirmActionDialog';
 import { useAuth } from '../context/AuthContext';
 import { useAppContext } from '../context/AppContext';
+import { useNavigationBlocker } from '../hooks/useNavigationBlocker';
 import { fetchRestaurantDashboard, updateRestaurantSettings } from '../services/dashboardService';
 import {
   COUNTRY_SUGGESTIONS,
@@ -28,7 +29,9 @@ import {
   TIMEZONE_OPTIONS,
   areSettingsValuesEqual,
   buildSettingsPatchPayload,
+  diffSettingsValues,
   formatRestaurantLocalDate,
+  parseStrictSettingsVersion,
   restaurantToSettingsFormValues,
   validateSettingsFormValues,
 } from '../utils/settingsValidation';
@@ -39,7 +42,7 @@ export function RestaurantSettingsPage({
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user, sessionEpoch = 0 } = useAuth();
+  const { user, isAuthenticated, sessionEpoch = 0 } = useAuth();
   const {
     activeRestaurant,
     activeRole,
@@ -51,8 +54,14 @@ export function RestaurantSettingsPage({
   const restaurantId = activeRestaurant?.id || null;
   const activeTab = searchParams.get('section') === 'preferences' ? 'preferences' : 'profile';
 
+  // Separated optimistic-concurrency state:
+  // - `draftBaseVersion`: exact verified server version the owner's draft was derived from.
+  //   NEVER mutated by background conflict refreshes.
+  // - `conflictState`: unresolved conflict metadata (`latestRestaurant`, `latestVersion`,
+  //   `refreshFailed`, `refreshError`). Blocks normal Save & Enter-key submit until resolved.
+  // - `recordOutdated`: true if a conflicted draft was discarded without a verified server reload.
   const [serverRestaurant, setServerRestaurant] = useState(null);
-  const [settingsVersion, setSettingsVersion] = useState(null);
+  const [draftBaseVersion, setDraftBaseVersion] = useState(null);
   const [initialValues, setInitialValues] = useState(null);
   const [formValues, setFormValues] = useState(() =>
     restaurantToSettingsFormValues(activeRestaurant)
@@ -64,6 +73,8 @@ export function RestaurantSettingsPage({
   const [saveError, setSaveError] = useState('');
   const [saveSuccess, setSaveSuccess] = useState('');
   const [conflictState, setConflictState] = useState(null);
+  const [retryingConflictRefresh, setRetryingConflictRefresh] = useState(false);
+  const [recordOutdated, setRecordOutdated] = useState(false);
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState(null);
 
   const fetchFnRef = useRef(fetchDashboardOverride || fetchRestaurantDashboard);
@@ -83,9 +94,24 @@ export function RestaurantSettingsPage({
     return !areSettingsValuesEqual(formValues, initialValues);
   }, [formValues, initialValues]);
 
+  const conflictDiffs = useMemo(() => {
+    if (!conflictState?.latestRestaurant) return [];
+    return diffSettingsValues(
+      formValues,
+      restaurantToSettingsFormValues(conflictState.latestRestaurant)
+    );
+  }, [conflictState, formValues]);
+
+  // App-wide navigation guard (Sidebar, Breadcrumb, WorkspaceSwitcher, Browser Back/Forward)
+  // Automatically bypassed when logged out, role downgraded, workspace cleared, or navigating to auth paths.
+  const shouldBlockNavigation = Boolean(
+    isDirty && isOwner && restaurantId && isAuthenticated !== false
+  );
+  const navBlocker = useNavigationBlocker(shouldBlockNavigation);
+
   const loadVerifiedSettings = useCallback(
     async ({ preserveDraftOnConflict = false } = {}) => {
-      if (!restaurantId || !isOwner) return null;
+      if (!restaurantId || !isOwner) return { ok: false, canceled: true };
 
       if (loadAbortRef.current) loadAbortRef.current.abort();
       const controller = new AbortController();
@@ -106,22 +132,28 @@ export function RestaurantSettingsPage({
           seq !== loadSeqRef.current ||
           activeContextKeyRef.current !== expectedContext
         ) {
-          return null;
+          return { ok: false, canceled: true };
         }
         const rest = data?.restaurant || null;
-        if (!rest) {
-          throw new Error('Verified restaurant settings payload was empty.');
+        if (!rest || rest.id !== restaurantId) {
+          throw new Error('Verified restaurant settings payload did not match the active workspace.');
         }
-        const hydrated = restaurantToSettingsFormValues(rest);
-        setServerRestaurant(rest);
-        setSettingsVersion(Number(rest.settingsVersion ?? 1));
+        const parsedVersion = parseStrictSettingsVersion(rest.settingsVersion);
+        if (parsedVersion === null) {
+          throw new Error('Verified restaurant settings version is missing or malformed.');
+        }
+
         if (!preserveDraftOnConflict) {
+          const hydrated = restaurantToSettingsFormValues(rest);
+          setServerRestaurant(rest);
+          setDraftBaseVersion(parsedVersion);
           setInitialValues(hydrated);
           setFormValues(hydrated);
           setFieldErrors({});
           setConflictState(null);
+          setRecordOutdated(false);
         }
-        return rest;
+        return { ok: true, restaurant: rest, version: parsedVersion };
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -133,12 +165,13 @@ export function RestaurantSettingsPage({
           err?.code === 'WORKSPACE_CHANGED' ||
           err?.code === 'AUTH_IDENTITY_CHANGED'
         ) {
-          return null;
+          return { ok: false, canceled: true };
         }
+        const message = err?.message || 'Unable to load restaurant settings right now.';
         if (!preserveDraftOnConflict) {
-          setLoadError(err?.message || 'Unable to load restaurant settings right now.');
+          setLoadError(message);
         }
-        return null;
+        return { ok: false, canceled: false, error: message };
       } finally {
         if (
           !controller.signal.aborted &&
@@ -165,12 +198,14 @@ export function RestaurantSettingsPage({
     if (saveAbortRef.current) saveAbortRef.current.abort();
 
     setServerRestaurant(null);
-    setSettingsVersion(null);
+    setDraftBaseVersion(null);
     setInitialValues(null);
     setFieldErrors({});
     setSaveError('');
     setSaveSuccess('');
     setConflictState(null);
+    setRetryingConflictRefresh(false);
+    setRecordOutdated(false);
     setSaving(false);
     setPendingLeaveTarget(null);
 
@@ -194,14 +229,14 @@ export function RestaurantSettingsPage({
 
   // Warn browser tab reload/close when unsaved changes exist
   useEffect(() => {
-    if (!isDirty || typeof window === 'undefined') return undefined;
+    if (!shouldBlockNavigation || typeof window === 'undefined') return undefined;
     const handleBeforeUnload = (event) => {
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isDirty]);
+  }, [shouldBlockNavigation]);
 
   if (!activeRestaurant) {
     return null;
@@ -251,23 +286,57 @@ export function RestaurantSettingsPage({
 
   const handleDiscard = () => {
     if (!initialValues) return;
+    if (conflictState) {
+      if (conflictState.latestRestaurant && conflictState.latestVersion) {
+        const latestVals = restaurantToSettingsFormValues(conflictState.latestRestaurant);
+        setServerRestaurant(conflictState.latestRestaurant);
+        setDraftBaseVersion(conflictState.latestVersion);
+        setInitialValues(latestVals);
+        setFormValues(latestVals);
+        setFieldErrors({});
+        setConflictState(null);
+        setRecordOutdated(false);
+        setSaveError('');
+        setSaveSuccess('Discarded conflicted draft and loaded the latest verified server settings.');
+        return;
+      }
+      // Conflict refresh had failed — discarding the draft reverts to the old base,
+      // which we KNOW is outdated on the server. Never claim it is synchronized!
+      setFormValues(initialValues);
+      setFieldErrors({});
+      setSaveError('');
+      setSaveSuccess('');
+      setConflictState(null);
+      setRecordOutdated(true);
+      return;
+    }
+
     setFormValues(initialValues);
     setFieldErrors({});
     setSaveError('');
     setSaveSuccess('');
-    setConflictState(null);
   };
 
   const handleGuardedNavigate = (targetPath) => {
-    if (isDirty) {
+    if (navBlocker.isDataRouter) {
+      navigate(targetPath);
+    } else if (shouldBlockNavigation) {
       setPendingLeaveTarget(targetPath);
     } else {
       navigate(targetPath);
     }
   };
 
-  const submitWithVersion = async (versionToUse) => {
-    if (saving || !restaurantId || !versionToUse) return;
+  const submitWithVersion = async (versionToUse, { isExplicitConflictOverwrite = false } = {}) => {
+    if (saving || !restaurantId) return;
+    const validVersion = parseStrictSettingsVersion(versionToUse);
+    if (validVersion === null) {
+      setSaveError('Verified settings version is missing. Reload the latest settings before saving.');
+      return;
+    }
+    if (conflictState && !isExplicitConflictOverwrite) {
+      return;
+    }
 
     const validationErrors = validateSettingsFormValues(formValues);
     if (Object.keys(validationErrors).length > 0) {
@@ -288,7 +357,7 @@ export function RestaurantSettingsPage({
 
     try {
       const tenantClient = getTenantApiClient();
-      const payload = buildSettingsPatchPayload(formValues, versionToUse);
+      const payload = buildSettingsPatchPayload(formValues, validVersion);
       const result = await updateFnRef.current(tenantClient, payload, {
         signal: controller.signal,
       });
@@ -302,23 +371,30 @@ export function RestaurantSettingsPage({
       }
 
       const savedRestaurant = result?.restaurant;
-      if (savedRestaurant) {
-        const syncedValues = restaurantToSettingsFormValues(savedRestaurant);
-        setServerRestaurant(savedRestaurant);
-        setSettingsVersion(Number(savedRestaurant.settingsVersion ?? versionToUse + 1));
-        setInitialValues(syncedValues);
-        setFormValues(syncedValues);
-        setFieldErrors({});
-        setConflictState(null);
-        setSaveSuccess('Restaurant settings saved and verified.');
+      if (!savedRestaurant || savedRestaurant.id !== restaurantId) {
+        throw new Error('Saved restaurant settings response did not match the active workspace.');
+      }
+      const nextVersion = parseStrictSettingsVersion(savedRestaurant.settingsVersion);
+      if (nextVersion === null) {
+        throw new Error('Saved restaurant settings response returned a missing or invalid version.');
+      }
 
-        // Silently sync AppContext header/sidebar name without interrupting the form
-        if (user?.id) {
-          verifyAndSelectWorkspace(restaurantId, {
-            userId: user.id,
-            silentRevalidate: true,
-          }).catch(() => {});
-        }
+      const syncedValues = restaurantToSettingsFormValues(savedRestaurant);
+      setServerRestaurant(savedRestaurant);
+      setDraftBaseVersion(nextVersion);
+      setInitialValues(syncedValues);
+      setFormValues(syncedValues);
+      setFieldErrors({});
+      setConflictState(null);
+      setRecordOutdated(false);
+      setSaveSuccess('Restaurant settings saved and verified.');
+
+      // Silently sync AppContext header/sidebar name without interrupting the form
+      if (user?.id) {
+        verifyAndSelectWorkspace(restaurantId, {
+          userId: user.id,
+          silentRevalidate: true,
+        }).catch(() => {});
       }
     } catch (err) {
       if (
@@ -335,14 +411,24 @@ export function RestaurantSettingsPage({
       }
 
       if (err?.code === 'SETTINGS_VERSION_CONFLICT') {
-        const latest = await loadVerifiedSettings({ preserveDraftOnConflict: true });
-        if (activeContextKeyRef.current !== expectedContext) return;
+        const conflictMsg =
+          err?.message ||
+          'Another session updated these settings while you were editing. Review the latest server values before saving.';
+        const refreshRes = await loadVerifiedSettings({ preserveDraftOnConflict: true });
+        if (
+          controller.signal.aborted ||
+          seq !== saveSeqRef.current ||
+          activeContextKeyRef.current !== expectedContext ||
+          refreshRes?.canceled
+        ) {
+          return;
+        }
         setConflictState({
-          message:
-            err?.message ||
-            'Another session updated these settings while you were editing. Review the latest server values before saving.',
-          latestRestaurant: latest,
-          latestVersion: latest?.settingsVersion ?? null,
+          message: conflictMsg,
+          latestRestaurant: refreshRes.ok ? refreshRes.restaurant : null,
+          latestVersion: refreshRes.ok ? refreshRes.version : null,
+          refreshFailed: !refreshRes.ok,
+          refreshError: refreshRes.ok ? '' : refreshRes.error || 'Could not load the latest server values.',
         });
         return;
       }
@@ -364,28 +450,67 @@ export function RestaurantSettingsPage({
 
   const handleFormSubmit = (event) => {
     event.preventDefault();
-    submitWithVersion(settingsVersion);
+    // Never allow ordinary Save or Enter-key submission to bypass unresolved conflict reconciliation
+    if (conflictState) {
+      return;
+    }
+    submitWithVersion(draftBaseVersion, { isExplicitConflictOverwrite: false });
+  };
+
+  const handleRetryConflictRefresh = async () => {
+    if (retryingConflictRefresh || !conflictState) return;
+    const expectedContext = `${restaurantId}:${sessionEpoch}`;
+    const expectedSaveSeq = saveSeqRef.current;
+    setRetryingConflictRefresh(true);
+    try {
+      const refreshRes = await loadVerifiedSettings({ preserveDraftOnConflict: true });
+      if (
+        activeContextKeyRef.current !== expectedContext ||
+        saveSeqRef.current !== expectedSaveSeq ||
+        refreshRes?.canceled
+      ) {
+        return;
+      }
+      setConflictState((prev) =>
+        prev
+          ? {
+              ...prev,
+              latestRestaurant: refreshRes.ok ? refreshRes.restaurant : null,
+              latestVersion: refreshRes.ok ? refreshRes.version : null,
+              refreshFailed: !refreshRes.ok,
+              refreshError: refreshRes.ok
+                ? ''
+                : refreshRes.error || 'Could not load the latest server values.',
+            }
+          : prev
+      );
+    } finally {
+      if (activeContextKeyRef.current === expectedContext) {
+        setRetryingConflictRefresh(false);
+      }
+    }
   };
 
   const handleLoadLatestFromConflict = () => {
-    if (!conflictState?.latestRestaurant) {
+    if (!conflictState?.latestRestaurant || !conflictState?.latestVersion) {
       loadVerifiedSettings();
       return;
     }
     const latestVals = restaurantToSettingsFormValues(conflictState.latestRestaurant);
+    setServerRestaurant(conflictState.latestRestaurant);
     setInitialValues(latestVals);
     setFormValues(latestVals);
-    setSettingsVersion(Number(conflictState.latestRestaurant.settingsVersion ?? 1));
+    setDraftBaseVersion(conflictState.latestVersion);
     setFieldErrors({});
     setConflictState(null);
+    setRecordOutdated(false);
     setSaveError('');
     setSaveSuccess('Loaded the latest verified restaurant settings.');
   };
 
   const handleOverwriteWithLatestVersion = () => {
-    const nextVersion = conflictState?.latestVersion || settingsVersion;
-    if (!nextVersion) return;
-    submitWithVersion(nextVersion);
+    if (!conflictState?.latestVersion) return;
+    submitWithVersion(conflictState.latestVersion, { isExplicitConflictOverwrite: true });
   };
 
   const hasCustomTimezone =
@@ -400,12 +525,14 @@ export function RestaurantSettingsPage({
           <div className="space-y-3 lg:col-span-8">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone="brand">Owner Administration</Badge>
-              {settingsVersion !== null && (
+              {draftBaseVersion !== null && (
                 <span className="rounded-full border border-line bg-canvas px-2.5 py-0.5 font-mono text-[11px] text-ink-secondary">
-                  Settings v{settingsVersion}
+                  Settings v{draftBaseVersion}
                 </span>
               )}
-              {isDirty && <Badge tone="warning">Unsaved changes</Badge>}
+              {conflictState && <Badge tone="warning">Conflict unresolved</Badge>}
+              {isDirty && !conflictState && <Badge tone="warning">Unsaved changes</Badge>}
+              {recordOutdated && <Badge tone="warning">Outdated record</Badge>}
             </div>
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">
@@ -483,37 +610,104 @@ export function RestaurantSettingsPage({
             <AuthAlert tone="warning" title="Concurrent settings update detected">
               <div className="space-y-3">
                 <p>{conflictState.message}</p>
-                {conflictState.latestRestaurant && (
-                  <p className="font-mono text-xs text-ink">
-                    Latest server record: &ldquo;{conflictState.latestRestaurant.name}&rdquo; ·{' '}
-                    {conflictState.latestRestaurant.currency} ·{' '}
-                    {conflictState.latestRestaurant.timezone} ·{' '}
-                    {conflictState.latestRestaurant.taxRatePercent}% (v
-                    {conflictState.latestRestaurant.settingsVersion})
+                {conflictState.latestRestaurant && conflictState.latestVersion ? (
+                  <div className="space-y-2">
+                    <p className="font-mono text-xs text-ink">
+                      Your draft is based on v{draftBaseVersion}. Latest verified server record is v
+                      {conflictState.latestVersion}: &ldquo;{conflictState.latestRestaurant.name}&rdquo; ·{' '}
+                      {conflictState.latestRestaurant.currency} ·{' '}
+                      {conflictState.latestRestaurant.timezone} ·{' '}
+                      {conflictState.latestRestaurant.taxRatePercent}%
+                    </p>
+                    {conflictDiffs.length > 0 && (
+                      <div className="overflow-x-auto rounded-xl border border-line bg-canvas-surface">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-line bg-canvas text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+                              <th className="px-3 py-2">Field</th>
+                              <th className="px-3 py-2">Your draft</th>
+                              <th className="px-3 py-2">Latest server (v{conflictState.latestVersion})</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-line">
+                            {conflictDiffs.map((diff) => (
+                              <tr key={diff.key}>
+                                <td className="px-3 py-2 font-medium text-ink">{diff.label}</td>
+                                <td className="px-3 py-2 text-ink-secondary">{diff.draftDisplay}</td>
+                                <td className="px-3 py-2 font-medium text-ink">{diff.serverDisplay}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs font-medium text-[#9A2C1B]">
+                    {conflictState.refreshError ||
+                      'Unable to retrieve the latest server settings for comparison. Your draft is preserved.'}
                   </p>
                 )}
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={handleLoadLatestFromConflict}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Load latest server values</span>
-                  </Button>
-                  {conflictState.latestVersion && (
+                  {conflictState.latestRestaurant && conflictState.latestVersion ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={saving}
+                        onClick={handleLoadLatestFromConflict}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Load latest server values</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={saving}
+                        onClick={handleOverwriteWithLatestVersion}
+                      >
+                        <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Save my draft over v{conflictState.latestVersion}</span>
+                      </Button>
+                    </>
+                  ) : (
                     <Button
                       type="button"
+                      variant="secondary"
                       size="sm"
-                      disabled={saving}
-                      onClick={handleOverwriteWithLatestVersion}
+                      disabled={retryingConflictRefresh || saving}
+                      onClick={handleRetryConflictRefresh}
                     >
-                      <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Save my draft over v{conflictState.latestVersion}</span>
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {retryingConflictRefresh
+                          ? 'Loading latest server values...'
+                          : 'Retry loading latest server values'}
+                      </span>
                     </Button>
                   )}
                 </div>
+              </div>
+            </AuthAlert>
+          )}
+
+          {recordOutdated && !conflictState && (
+            <AuthAlert tone="warning" title="Displayed settings may be outdated">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <span>
+                  Your conflicted draft was discarded, but a newer server version exists. Reload
+                  before making further edits.
+                </span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => loadVerifiedSettings()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Reload latest settings</span>
+                </Button>
               </div>
             </AuthAlert>
           )}
@@ -530,6 +724,7 @@ export function RestaurantSettingsPage({
             </AuthAlert>
           )}
 
+          <fieldset disabled={saving} className="min-w-0 border-0 p-0 m-0">
           {activeTab === 'profile' ? (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               {/* Business Profile Section */}
@@ -834,11 +1029,26 @@ export function RestaurantSettingsPage({
               </div>
             </section>
           )}
+          </fieldset>
 
           {/* Persistent Save / Discard Action Bar */}
           <div className="surface-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2 text-xs text-ink-secondary">
-              {isDirty ? (
+              {conflictState ? (
+                <>
+                  <AlertTriangle className="h-4 w-4 text-brand-hover" aria-hidden="true" />
+                  <span className="font-medium text-ink">
+                    Resolve the settings conflict above before saving.
+                  </span>
+                </>
+              ) : recordOutdated ? (
+                <>
+                  <AlertTriangle className="h-4 w-4 text-brand-hover" aria-hidden="true" />
+                  <span className="font-medium text-ink">
+                    Local record may be outdated. Reload latest server settings.
+                  </span>
+                </>
+              ) : isDirty ? (
                 <>
                   <AlertTriangle className="h-4 w-4 text-brand-hover" aria-hidden="true" />
                   <span className="font-medium text-ink">You have unsaved changes.</span>
@@ -856,13 +1066,17 @@ export function RestaurantSettingsPage({
                 type="button"
                 variant="secondary"
                 size="md"
-                disabled={!isDirty || saving}
+                disabled={(!isDirty && !conflictState) || saving}
                 onClick={handleDiscard}
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
                 <span>Discard changes</span>
               </Button>
-              <Button type="submit" size="md" disabled={!isDirty || saving}>
+              <Button
+                type="submit"
+                size="md"
+                disabled={!isDirty || saving || Boolean(conflictState)}
+              >
                 {saving ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -881,18 +1095,27 @@ export function RestaurantSettingsPage({
       )}
 
       <ConfirmActionDialog
-        open={Boolean(pendingLeaveTarget)}
+        open={Boolean(pendingLeaveTarget) || navBlocker.state === 'blocked'}
         title="Discard unsaved settings?"
         description="You have unsaved changes to your restaurant settings. Leaving this screen will discard your draft."
         confirmLabel="Discard & leave"
         cancelLabel="Stay on settings"
         tone="danger"
         onConfirm={() => {
+          if (navBlocker.state === 'blocked') {
+            navBlocker.proceed();
+            return;
+          }
           const dest = pendingLeaveTarget;
           setPendingLeaveTarget(null);
           if (dest) navigate(dest);
         }}
-        onCancel={() => setPendingLeaveTarget(null)}
+        onCancel={() => {
+          if (navBlocker.state === 'blocked') {
+            navBlocker.reset();
+          }
+          setPendingLeaveTarget(null);
+        }}
       />
     </div>
   );

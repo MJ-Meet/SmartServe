@@ -23,7 +23,7 @@ const BLENDER_ASSETS = {
     width: 1280,
     height: 800,
     alt: '3D modular hospitality readiness platform showing completed venue profile, operational preferences, team collaboration, and extensible QR station bays',
-    fitClass: 'object-cover',
+    fitClass: 'object-contain',
   },
   brand: {
     src: smartserveBrandObjectImg,

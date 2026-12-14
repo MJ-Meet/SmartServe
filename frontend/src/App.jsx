@@ -1,5 +1,13 @@
 import { Suspense, lazy, useCallback } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import {
+  Navigate,
+  Outlet,
+  Route,
+  RouterProvider,
+  createBrowserRouter,
+  createRoutesFromElements,
+  useParams,
+} from 'react-router-dom';
 import { AppProvider, useAppContext } from './context/AppContext';
 import { AuthProvider } from './context/AuthContext';
 import { GuestOnlyRoute, OnboardingEligibleRoute, ProtectedRoute } from './components/auth/RouteGuards';
@@ -84,59 +92,67 @@ function WorkspaceIndexRedirect() {
   return <Navigate to={`/app/${restaurantId}/overview`} replace />;
 }
 
-export default function App() {
+function RootApplicationShell() {
   return (
-    <BrowserRouter>
-      <AppProvider>
-        <AuthWithTenantCleanup>
-          <RouteChunkBoundary>
-            <Suspense fallback={<RouteLoadingFallback />}>
-              <Routes>
-                {/* Guest-only authentication routes */}
-                <Route element={<GuestOnlyRoute />}>
-                  <Route path="/login" element={<LoginPage />} />
-                  <Route path="/register" element={<RegisterPage />} />
-                  <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-                </Route>
-
-                {/* Verification, callback & password recovery routes */}
-                <Route path="/verify-email" element={<VerifyEmailPage />} />
-                <Route path="/reset-password" element={<ResetPasswordPage />} />
-                <Route path="/auth/callback" element={<AuthCallbackPage />} />
-
-                {/* Protected Workspace Shell routes */}
-                <Route element={<ProtectedRoute />}>
-                  <Route path="/app/:restaurantId" element={<WorkspaceLayout />}>
-                    <Route index element={<WorkspaceIndexRedirect />} />
-                    <Route path="overview" element={<WorkspaceOverviewPage />} />
-                    <Route path="team" element={<TeamPage />} />
-                    <Route path="settings" element={<RestaurantSettingsPage />} />
-                  </Route>
-                </Route>
-
-                {/* Standard layout routes */}
-                <Route element={<MainLayout />}>
-                  <Route path="/" element={<HomePage />} />
-                  <Route path="/invite" element={<AcceptInvitePage />} />
-                  <Route path="/invite/:token" element={<AcceptInvitePage />} />
-
-                  <Route element={<ProtectedRoute />}>
-                    <Route path="/account" element={<AccountPage />} />
-                    <Route path="/workspaces" element={<WorkspacesPage />} />
-                    <Route path="/onboarding/success" element={<OnboardingSuccessPage />} />
-                  </Route>
-
-                  <Route element={<OnboardingEligibleRoute />}>
-                    <Route path="/onboarding" element={<OnboardingPage />} />
-                  </Route>
-
-                  <Route path="*" element={<NotFoundPage />} />
-                </Route>
-              </Routes>
-            </Suspense>
-          </RouteChunkBoundary>
-        </AuthWithTenantCleanup>
-      </AppProvider>
-    </BrowserRouter>
+    <AppProvider>
+      <AuthWithTenantCleanup>
+        <RouteChunkBoundary>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Outlet />
+          </Suspense>
+        </RouteChunkBoundary>
+      </AuthWithTenantCleanup>
+    </AppProvider>
   );
+}
+
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <Route element={<RootApplicationShell />}>
+      {/* Guest-only authentication routes */}
+      <Route element={<GuestOnlyRoute />}>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      </Route>
+
+      {/* Verification, callback & password recovery routes */}
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/auth/callback" element={<AuthCallbackPage />} />
+
+      {/* Protected Workspace Shell routes */}
+      <Route element={<ProtectedRoute />}>
+        <Route path="/app/:restaurantId" element={<WorkspaceLayout />}>
+          <Route index element={<WorkspaceIndexRedirect />} />
+          <Route path="overview" element={<WorkspaceOverviewPage />} />
+          <Route path="team" element={<TeamPage />} />
+          <Route path="settings" element={<RestaurantSettingsPage />} />
+        </Route>
+      </Route>
+
+      {/* Standard layout routes */}
+      <Route element={<MainLayout />}>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/invite" element={<AcceptInvitePage />} />
+        <Route path="/invite/:token" element={<AcceptInvitePage />} />
+
+        <Route element={<ProtectedRoute />}>
+          <Route path="/account" element={<AccountPage />} />
+          <Route path="/workspaces" element={<WorkspacesPage />} />
+          <Route path="/onboarding/success" element={<OnboardingSuccessPage />} />
+        </Route>
+
+        <Route element={<OnboardingEligibleRoute />}>
+          <Route path="/onboarding" element={<OnboardingPage />} />
+        </Route>
+
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Route>
+  )
+);
+
+export default function App() {
+  return <RouterProvider router={router} />;
 }

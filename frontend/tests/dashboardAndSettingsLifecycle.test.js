@@ -788,7 +788,10 @@ test('P13-P18: Tenant switch, S1->S2 session replacement, logout abort, delayed 
     setState((prev) => ({ ...prev, sessionEpoch: 2 }));
     await waitUntil(() => s1Signal.aborted === true);
     pendingSave.reject(new Error('S1 delayed failure'));
-    await waitUntil(() => getReactProps(findInputById(container, 'settings-name')).value === 'Spice Garden');
+    await waitUntil(() => {
+      const el = findInputById(container, 'settings-name');
+      return Boolean(el) && getReactProps(el).value === 'Spice Garden';
+    });
     assert.ok(!container.textContent.includes('S1 delayed failure'));
 
     // P15: Logout during in-flight save aborts cleanly and renders nothing
@@ -864,6 +867,349 @@ test('P19: Lazy route Suspense fallback resolves cleanly and RouteChunkBoundary 
     assert.ok(container.textContent.includes('Reload page'));
   } finally {
     console.error = originalConsoleError;
+    root.unmount();
+  }
+});
+
+test('P31-1..6 & P31-11..14: Conflict blocks Save/Enter, second conflict stays unresolved, failed refresh & discard honesty, delayed conflict discard, malformed version/metrics fail closed, and save-in-progress fieldset lock', async () => {
+  const { createRoot } = await import('react-dom/client');
+  const { AppContext } = await vite.ssrLoadModule('/src/context/AppContext.jsx');
+  const { AuthContext } = await vite.ssrLoadModule('/src/context/AuthContext.jsx');
+  const { RestaurantSettingsPage } = await vite.ssrLoadModule('/src/pages/RestaurantSettingsPage.jsx');
+  const { WorkspaceOverviewPage } = await vite.ssrLoadModule('/src/pages/WorkspaceOverviewPage.jsx');
+
+  const restA = makeRestaurant({ id: REST_A, name: 'Spice Garden', settingsVersion: 3 });
+  const restB = makeRestaurant({ id: REST_B, name: 'Bistro Nine', slug: 'bistro-nine', settingsVersion: 2 });
+
+  let fetchImpl = async () => makeDashboardData({ restaurant: restA });
+  let updateImpl = async () => ({ restaurant: restA });
+  const updateCalls = [];
+  const stableGetTenantApiClient = () => ({});
+  const stableVerify = async () => ({ ok: true });
+
+  let setHarness = null;
+  function SettingsHarness() {
+    const [st, setSt] = React.useState({
+      restaurant: restA,
+      role: 'owner',
+      sessionEpoch: 1,
+      isAuthenticated: true,
+    });
+    setHarness = setSt;
+    return React.createElement(
+      AuthContext.Provider,
+      {
+        value: {
+          user: st.isAuthenticated ? { id: USER_A, email: 'owner@smartserve.test' } : null,
+          isAuthenticated: st.isAuthenticated,
+          sessionEpoch: st.sessionEpoch,
+        },
+      },
+      React.createElement(
+        AppContext.Provider,
+        {
+          value: {
+            activeRestaurant: st.restaurant,
+            activeRole: st.role,
+            getTenantApiClient: stableGetTenantApiClient,
+            verifyAndSelectWorkspace: stableVerify,
+          },
+        },
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: [`/app/${st.restaurant?.id || REST_A}/settings`] },
+          React.createElement(RestaurantSettingsPage, {
+            fetchDashboardOverride: (...args) => fetchImpl(...args),
+            updateSettingsOverride: async (client, payload, opts) => {
+              updateCalls.push(payload);
+              return await updateImpl(client, payload, opts);
+            },
+          })
+        )
+      )
+    );
+  }
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    // 1. Initial load at v3
+    root.render(React.createElement(SettingsHarness));
+    await waitUntil(() => container.textContent.includes('Settings v3'));
+
+    // Edit draft & trigger 409 conflict; refresh returns v4
+    const serverV4 = makeRestaurant({ id: REST_A, name: 'Spice Garden — Server v4', currency: 'USD', settingsVersion: 4 });
+    fetchImpl = async () => makeDashboardData({ restaurant: serverV4 });
+    updateImpl = async () => {
+      const err = new Error('Concurrent update detected.');
+      err.code = 'SETTINGS_VERSION_CONFLICT';
+      throw err;
+    };
+
+    getReactProps(findInputById(container, 'settings-name')).onChange({ target: { value: 'Owner Draft Name' } });
+    await waitUntil(() => container.textContent.includes('Unsaved changes'));
+    const formEl = walkNodes(container, (n) => n.tagName === 'FORM')[0];
+    getReactProps(formEl).onSubmit({ preventDefault() {} });
+
+    await waitUntil(() => container.textContent.includes('Concurrent settings update detected'));
+    // P31-1: Normal Save button is disabled & base version stays v3 (NOT silently bumped to v4!)
+    assert.ok(container.textContent.includes('Settings v3'), 'Draft base version must remain v3 during conflict');
+    assert.ok(container.textContent.includes('Spice Garden — Server v4'), 'Human-readable diff must show server value');
+    const normalSaveBtn = findButtonByText(container, 'Save changes');
+    assert.equal(getReactProps(normalSaveBtn).disabled, true, 'Normal Save button must be disabled while conflict is unresolved');
+
+    // P31-2: Pressing Enter / triggering form onSubmit cannot bypass unresolved conflict
+    const callsBeforeEnter = updateCalls.length;
+    getReactProps(formEl).onSubmit({ preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(updateCalls.length, callsBeforeEnter, 'Form submit (Enter) must not fire while conflict is unresolved');
+
+    // P31-3 & P31-4: Explicit overwrite sends exact reviewed v4; second concurrent update returns v5 conflict & stays unresolved
+    const serverV5 = makeRestaurant({ id: REST_A, name: 'Spice Garden — Server v5', settingsVersion: 5 });
+    fetchImpl = async () => makeDashboardData({ restaurant: serverV5 });
+    const overwriteV4Btn = findButtonByText(container, 'Save my draft over v4');
+    assert.ok(overwriteV4Btn);
+    getReactProps(overwriteV4Btn).onClick();
+
+    await waitUntil(() => container.textContent.includes('Save my draft over v5'));
+    assert.equal(updateCalls[updateCalls.length - 1].settingsVersion, 4, 'Explicit overwrite must use exact reviewed v4');
+    assert.equal(getReactProps(findInputById(container, 'settings-name')).value, 'Owner Draft Name', 'Second conflict must preserve draft');
+    assert.equal(getReactProps(findButtonByText(container, 'Save changes')).disabled, true, 'Second conflict must keep normal Save disabled');
+
+    // P31-5: Failed conflict refresh preserves draft, hides overwrite, and shows Retry loading latest server values
+    fetchImpl = async () => {
+      throw new Error('Refresh timed out');
+    };
+    getReactProps(findButtonByText(container, 'Save my draft over v5')).onClick();
+    await waitUntil(() => container.textContent.includes('Retry loading latest server values'));
+    assert.equal(getReactProps(findInputById(container, 'settings-name')).value, 'Owner Draft Name', 'Failed refresh must preserve draft');
+    assert.equal(findButtonByText(container, 'Save my draft over'), null, 'Overwrite button must not appear without verified server version');
+
+    // P31-6: Discarding conflicted draft after failed refresh must NOT falsely claim synchronization
+    getReactProps(findButtonByText(container, 'Discard changes')).onClick();
+    await waitUntil(() => container.textContent.includes('Displayed settings may be outdated'));
+    assert.ok(!container.textContent.includes('All settings match the latest verified server record.'), 'Must never falsely claim synchronized after discarding outdated record');
+
+    // P31-14: Fieldset is disabled while save is in progress so edits cannot be silently erased
+    fetchImpl = async () => makeDashboardData({ restaurant: serverV5 });
+    getReactProps(findButtonByText(container, 'Reload latest settings')).onClick();
+    await waitUntil(() => container.textContent.includes('Settings v5'));
+
+    const deferredSave = createDeferred();
+    updateImpl = async () => await deferredSave.promise;
+    getReactProps(findInputById(container, 'settings-name')).onChange({ target: { value: 'Locked Mid-Save' } });
+    await waitUntil(() => container.textContent.includes('Unsaved changes'));
+    getReactProps(walkNodes(container, (n) => n.tagName === 'FORM')[0]).onSubmit({ preventDefault() {} });
+    await waitUntil(() => container.textContent.includes('Saving...'));
+    const fieldset = walkNodes(container, (n) => n.tagName === 'FIELDSET')[0];
+    assert.equal(getReactProps(fieldset).disabled, true, 'Editable fields must be locked while save is in flight');
+    deferredSave.resolve({ restaurant: makeRestaurant({ id: REST_A, name: 'Locked Mid-Save', settingsVersion: 6 }) });
+    await waitUntil(() => container.textContent.includes('Settings v6'));
+
+    // P31-11: Delayed conflict-refresh response after switching to REST_B is discarded
+    const delayedConflictRefresh = createDeferred();
+    updateImpl = async () => {
+      const err = new Error('Conflict');
+      err.code = 'SETTINGS_VERSION_CONFLICT';
+      throw err;
+    };
+    fetchImpl = async () => await delayedConflictRefresh.promise;
+    getReactProps(findInputById(container, 'settings-name')).onChange({ target: { value: 'Pre-Switch Edit' } });
+    await waitUntil(() => container.textContent.includes('Unsaved changes'));
+    getReactProps(walkNodes(container, (n) => n.tagName === 'FORM')[0]).onSubmit({ preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Switch to REST_B before REST_A conflict refresh resolves
+    fetchImpl = async () => makeDashboardData({ restaurant: restB });
+    setHarness((prev) => ({ ...prev, restaurant: restB }));
+    await waitUntil(() => container.textContent.includes('Settings v2') && getReactProps(findInputById(container, 'settings-name')).value === 'Bistro Nine');
+
+    // Resolve delayed REST_A conflict refresh -> must be completely ignored!
+    delayedConflictRefresh.resolve(makeDashboardData({ restaurant: makeRestaurant({ id: REST_A, name: 'Stale Conflict A', settingsVersion: 99 }) }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(!container.textContent.includes('Concurrent settings update detected'));
+    assert.equal(getReactProps(findInputById(container, 'settings-name')).value, 'Bistro Nine');
+
+    // P31-12: Missing or malformed settingsVersion fails closed (never silently substitutes 1)
+    fetchImpl = async () => makeDashboardData({ restaurant: makeRestaurant({ id: REST_A, settingsVersion: null }) });
+    setHarness((prev) => ({ ...prev, restaurant: restA }));
+    await waitUntil(() => container.textContent.includes('settings version is missing or malformed'));
+    assert.ok(!container.textContent.includes('Settings v1'), 'Must never fabricate Settings v1 for malformed response');
+  } finally {
+    root.unmount();
+  }
+
+  // P31-13: Missing metric values on WorkspaceOverviewPage are NOT converted into fake zeros
+  const ovContainer = document.createElement('div');
+  document.body.appendChild(ovContainer);
+  const ovRoot = createRoot(ovContainer);
+  try {
+    const partialDash = makeDashboardData({
+      metrics: {
+        activeTeamCount: null,
+        ownerCount: null,
+        managerCount: 1,
+        kitchenCount: 1,
+        waiterCount: 1,
+        pendingInvitationsCount: undefined,
+      },
+    });
+    ovRoot.render(
+      React.createElement(
+        AuthContext.Provider,
+        { value: { user: { id: USER_A, email: 'owner@smartserve.test' }, profile: { fullName: 'Aarav' }, sessionEpoch: 1 } },
+        React.createElement(
+          AppContext.Provider,
+          {
+            value: {
+              activeRestaurant: restA,
+              activeMembership: { id: 'm1', role: 'owner', isActive: true },
+              activeRole: 'owner',
+              getTenantApiClient: stableGetTenantApiClient,
+            },
+          },
+          React.createElement(
+            MemoryRouter,
+            { initialEntries: [`/app/${REST_A}/overview`] },
+            React.createElement(WorkspaceOverviewPage, {
+              fetchDashboardOverride: async () => partialDash,
+            })
+          )
+        )
+      )
+    );
+    await waitUntil(() => ovContainer.textContent.includes('Unavailable'));
+    assert.ok(!ovContainer.textContent.includes('No open unexpired invitations'), 'Must never convert missing pendingInvitationsCount into 0');
+  } finally {
+    ovRoot.unmount();
+  }
+});
+
+test('P31-7..10 (Real Data Router createMemoryRouter): Sidebar, WorkspaceSwitcher, and Browser Back protect unsaved draft while security cleanup bypasses immediately', async () => {
+  const { createRoot } = await import('react-dom/client');
+  const { createMemoryRouter, RouterProvider, Link } = await vite.ssrLoadModule('react-router');
+  const { AppContext } = await vite.ssrLoadModule('/src/context/AppContext.jsx');
+  const { AuthContext } = await vite.ssrLoadModule('/src/context/AuthContext.jsx');
+  const { RestaurantSettingsPage } = await vite.ssrLoadModule('/src/pages/RestaurantSettingsPage.jsx');
+
+  const restA = makeRestaurant({ id: REST_A, name: 'Spice Garden', settingsVersion: 3 });
+  const stableGetTenantApiClient = () => ({});
+  const stableVerify = async () => ({ ok: true });
+
+  let setSecurityState = null;
+
+  function ShellWrapper({ children }) {
+    const [sec, setSec] = React.useState({
+      isAuthenticated: true,
+      role: 'owner',
+      restaurant: restA,
+      sessionEpoch: 1,
+    });
+    setSecurityState = setSec;
+    return React.createElement(
+      AuthContext.Provider,
+      {
+        value: {
+          user: sec.isAuthenticated ? { id: USER_A, email: 'owner@smartserve.test' } : null,
+          isAuthenticated: sec.isAuthenticated,
+          sessionEpoch: sec.sessionEpoch,
+        },
+      },
+      React.createElement(
+        AppContext.Provider,
+        {
+          value: {
+            activeRestaurant: sec.restaurant,
+            activeRole: sec.role,
+            getTenantApiClient: stableGetTenantApiClient,
+            verifyAndSelectWorkspace: stableVerify,
+          },
+        },
+        React.createElement(
+          'div',
+          null,
+          React.createElement(
+            'nav',
+            null,
+            React.createElement(Link, { to: `/app/${REST_A}/team` }, 'Sidebar Team'),
+            React.createElement(Link, { to: `/app/${REST_B}/overview` }, 'Switch To Bistro')
+          ),
+          children
+        )
+      )
+    );
+  }
+
+  const router = createMemoryRouter(
+    [
+      {
+        path: `/app/${REST_A}/overview`,
+        element: React.createElement(ShellWrapper, null, React.createElement('div', null, 'Overview Destination')),
+      },
+      {
+        path: `/app/${REST_A}/team`,
+        element: React.createElement(ShellWrapper, null, React.createElement('div', null, 'Team Destination')),
+      },
+      {
+        path: `/app/${REST_B}/overview`,
+        element: React.createElement(ShellWrapper, null, React.createElement('div', null, 'Bistro B Destination')),
+      },
+      {
+        path: `/app/${REST_A}/settings`,
+        element: React.createElement(
+          ShellWrapper,
+          null,
+          React.createElement(RestaurantSettingsPage, {
+            fetchDashboardOverride: async () => makeDashboardData({ restaurant: restA }),
+          })
+        ),
+      },
+    ],
+    {
+      initialEntries: [`/app/${REST_A}/overview`, `/app/${REST_A}/settings`],
+      initialIndex: 1,
+    }
+  );
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    root.render(React.createElement(RouterProvider, { router }));
+    await waitUntil(() => container.textContent.includes('Settings v3'));
+
+    // Make draft dirty
+    getReactProps(findInputById(container, 'settings-name')).onChange({ target: { value: 'Unsaved Spice Draft' } });
+    await waitUntil(() => container.textContent.includes('Unsaved changes'));
+
+    // P31-7: Sidebar navigation blocked until user chooses Stay or Discard & leave
+    await router.navigate(`/app/${REST_A}/team`);
+    await waitUntil(() => container.textContent.includes('Discard unsaved settings?'));
+    assert.equal(router.state.location.pathname, `/app/${REST_A}/settings`, 'Sidebar link must be blocked while dirty');
+    getReactProps(findButtonByText(container, 'Stay on settings')).onClick();
+    await waitUntil(() => !container.textContent.includes('Discard unsaved settings?'));
+    assert.equal(getReactProps(findInputById(container, 'settings-name')).value, 'Unsaved Spice Draft');
+
+    // P31-8: Workspace switch navigation blocked while dirty
+    await router.navigate(`/app/${REST_B}/overview`);
+    await waitUntil(() => container.textContent.includes('Discard unsaved settings?'));
+    assert.equal(router.state.location.pathname, `/app/${REST_A}/settings`, 'Workspace switch must be blocked while dirty');
+    getReactProps(findButtonByText(container, 'Stay on settings')).onClick();
+    await waitUntil(() => !container.textContent.includes('Discard unsaved settings?'));
+
+    // P31-9: Browser Back navigation (-1) blocked while dirty
+    await router.navigate(-1);
+    await waitUntil(() => container.textContent.includes('Discard unsaved settings?'));
+    assert.equal(router.state.location.pathname, `/app/${REST_A}/settings`, 'Browser back must be blocked while dirty');
+
+    // P31-10: Forced security cleanup (logout) immediately unblocks & clears protected state!
+    setSecurityState({ isAuthenticated: false, role: null, restaurant: null, sessionEpoch: 2 });
+    await waitUntil(() => router.state.location.pathname === `/app/${REST_A}/overview`);
+    assert.ok(!container.textContent.includes('Unsaved Spice Draft'), 'Security cleanup must never be blocked by dirty-state guard');
+  } finally {
     root.unmount();
   }
 });

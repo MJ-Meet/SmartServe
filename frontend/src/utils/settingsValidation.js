@@ -226,3 +226,97 @@ export const formatAuditActivityEntry = (entry) => {
       };
   }
 };
+
+/**
+ * Strictly validates an authoritative positive-integer `settingsVersion`.
+ * Never fabricates `1` for missing, null, boolean, negative, or non-integer values.
+ */
+export const parseStrictSettingsVersion = (value) => {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    return null;
+  }
+  const num = Number(value);
+  return Number.isInteger(num) && num >= 1 ? num : null;
+};
+
+/**
+ * Strictly validates authoritative dashboard counts.
+ * Never converts missing, null, or malformed metrics into fabricated zero values.
+ */
+export const parseStrictDashboardMetrics = (metrics) => {
+  if (!metrics || typeof metrics !== 'object') return null;
+  const parseNonNeg = (v) => {
+    if (typeof v === 'boolean' || v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  };
+  const activeTeamCount = parseNonNeg(metrics.activeTeamCount);
+  const ownerCount = parseNonNeg(metrics.ownerCount);
+  const managerCount = parseNonNeg(metrics.managerCount);
+  const kitchenCount = parseNonNeg(metrics.kitchenCount);
+  const waiterCount = parseNonNeg(metrics.waiterCount);
+  const pendingInvitationsCount = parseNonNeg(metrics.pendingInvitationsCount);
+
+  return {
+    activeTeamCount,
+    ownerCount,
+    managerCount,
+    kitchenCount,
+    waiterCount,
+    pendingInvitationsCount,
+    hasCompleteTeamBreakdown:
+      ownerCount !== null && managerCount !== null && kitchenCount !== null && waiterCount !== null,
+  };
+};
+
+const SETTINGS_FIELD_LABELS = [
+  ['name', 'Restaurant name'],
+  ['description', 'Description'],
+  ['contactEmail', 'Business email'],
+  ['contactPhone', 'Business phone'],
+  ['addressLine1', 'Street address'],
+  ['addressCity', 'City'],
+  ['addressState', 'State / Region'],
+  ['addressPostalCode', 'Postal code'],
+  ['addressCountry', 'Country'],
+  ['currency', 'Currency'],
+  ['timezone', 'Timezone'],
+  ['taxRatePercent', 'Default tax rate (%)'],
+];
+
+const normalizeFieldForDiff = (key, raw) => {
+  if (key === 'taxRatePercent') {
+    const num = Number(raw);
+    return Number.isFinite(num) ? (Math.round(num * 100) / 100).toFixed(2) : String(raw ?? '').trim();
+  }
+  if (key === 'currency') return String(raw ?? '').trim().toUpperCase();
+  if (key === 'contactEmail') return String(raw ?? '').trim().toLowerCase();
+  return String(raw ?? '').trim();
+};
+
+const displayFieldForDiff = (key, raw) => {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return 'Empty';
+  if (key === 'taxRatePercent') return `${trimmed}%`;
+  return trimmed;
+};
+
+/**
+ * Produces a human-readable list of field differences between the owner's draft
+ * and the latest verified server record during conflict reconciliation.
+ */
+export const diffSettingsValues = (draftValues, serverValues) => {
+  if (!draftValues || !serverValues) return [];
+  const diffs = [];
+  for (const [key, label] of SETTINGS_FIELD_LABELS) {
+    if (normalizeFieldForDiff(key, draftValues[key]) !== normalizeFieldForDiff(key, serverValues[key])) {
+      diffs.push({
+        key,
+        label,
+        draftDisplay: displayFieldForDiff(key, draftValues[key]),
+        serverDisplay: displayFieldForDiff(key, serverValues[key]),
+      });
+    }
+  }
+  return diffs;
+};

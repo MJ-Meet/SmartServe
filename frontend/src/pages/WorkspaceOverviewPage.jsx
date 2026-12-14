@@ -35,6 +35,7 @@ import {
   formatAuditActivityEntry,
   formatRestaurantLocalDate,
   getRestaurantLocalGreeting,
+  parseStrictDashboardMetrics,
 } from '../utils/settingsValidation';
 import { getRestaurantInitials, getRoleMeta } from '../utils/workspaceUtils';
 
@@ -105,6 +106,9 @@ export function WorkspaceOverviewPage({ fetchDashboardOverride = null }) {
       const tenantClient = getTenantApiClient();
       const data = await fetchFnRef.current(tenantClient, { signal: controller.signal });
       if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+      if (!data?.restaurant || data.restaurant.id !== restaurantId) {
+        throw new Error('Verified dashboard response did not match the active restaurant workspace.');
+      }
       setDashboard(data);
     } catch (err) {
       if (
@@ -238,7 +242,7 @@ export function WorkspaceOverviewPage({ fetchDashboardOverride = null }) {
   // ---------------------------------------------------------------------------
   // Owner & Manager Administrative Dashboard
   // ---------------------------------------------------------------------------
-  const metrics = dashboard?.metrics || null;
+  const metrics = parseStrictDashboardMetrics(dashboard?.metrics);
   const readiness = dashboard?.readiness || null;
   const profileCompleteness = dashboard?.profileCompleteness || null;
   const recentActivity = dashboard?.recentActivity || [];
@@ -337,22 +341,26 @@ export function WorkspaceOverviewPage({ fetchDashboardOverride = null }) {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <MetricCard
             label="Active Team Members"
-            value={metrics ? String(metrics.activeTeamCount) : '—'}
+            value={metrics && metrics.activeTeamCount !== null ? String(metrics.activeTeamCount) : '—'}
             sublabel={
-              metrics
+              metrics && metrics.hasCompleteTeamBreakdown
                 ? `${metrics.ownerCount} owner · ${metrics.managerCount} mgr · ${metrics.kitchenCount} kitchen · ${metrics.waiterCount} waiter`
                 : 'Verified active memberships'
             }
             icon={Users}
             to={`/app/${activeRestaurant.id}/team`}
             loading={loading}
-            error={hasMetricsError}
+            error={hasMetricsError || Boolean(dashboard && (!metrics || metrics.activeTeamCount === null))}
           />
           <MetricCard
             label="Pending Invitations"
-            value={metrics ? String(metrics.pendingInvitationsCount) : '—'}
+            value={
+              metrics && metrics.pendingInvitationsCount !== null
+                ? String(metrics.pendingInvitationsCount)
+                : '—'
+            }
             sublabel={
-              metrics
+              metrics && metrics.pendingInvitationsCount !== null
                 ? metrics.pendingInvitationsCount === 0
                   ? 'No open unexpired invitations'
                   : 'Active unexpired staff links'
@@ -361,7 +369,10 @@ export function WorkspaceOverviewPage({ fetchDashboardOverride = null }) {
             icon={Mail}
             to={`/app/${activeRestaurant.id}/team`}
             loading={loading}
-            error={hasMetricsError}
+            error={
+              hasMetricsError ||
+              Boolean(dashboard && (!metrics || metrics.pendingInvitationsCount === null))
+            }
           />
           <MetricCard
             label="Profile Completeness"
