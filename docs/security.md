@@ -140,14 +140,25 @@ Database RLS helpers (`is_restaurant_member`, `has_restaurant_role`, `is_restaur
 - **Consistent Lock Ordering:** Per-inviter transactional advisory lock (`pg_advisory_xact_lock`) → `public.staff_invitation_inviter_quotas` (`FOR UPDATE`) → `public.restaurants (FOR UPDATE)` → `public.restaurant_invitations (FOR UPDATE)` → `public.profiles` → `public.restaurant_members`. This top-down order is deadlock-free with Migration 001 and Migration 002 triggers and prevents double-acceptance, quota bypass, duplicate open invitations, and revoke-vs-accept races across `READ COMMITTED`, `REPEATABLE READ`, and `SERIALIZABLE`.
 - **Concurrent First-Time Profile Provisioning:** `accept_restaurant_invitation` provisions missing profiles using `INSERT INTO public.profiles (...) ON CONFLICT (id) DO NOTHING`, ensuring clean first-time provisioning alongside concurrent onboarding without orphan rows.
 
-### 5. Hosted Deployment Prerequisites & Remaining Launch Requirements
-- **Migration 003 Deployment Gate (NOT YET APPLIED TO HOSTED `amwjxkvvnraoynzkyfta`):**
-  1. Complete independent Phase 2 review and approve Migration 003 SHA-256.
-  2. Verify `npx supabase@3.5.0 migration list --linked` shows only Migrations 001 and 002 applied and `20261213120000_staff_invitations_and_permissions.sql` as the sole pending migration.
-  3. Run `npx supabase@3.5.0 db push --dry-run`, apply via `npx supabase@3.5.0 db push`, and execute `supabase/verification/003_post_migration_audit.sql` confirming 0 `FAIL` rows.
+### 5. Hosted Deployment Status & Phase 3 Owner Dashboard / Settings Hardening
+
+- **Migration 003 Status:** Applied and verified on hosted development project `amwjxkvvnraoynzkyfta` (Phase 2.4.2).
+- **Phase 3 Database-Boundary Enforcement (Migration 004 — Pending Independent Review; NOT YET APPLIED to Hosted):**
+  - Direct table-level AND column-level `UPDATE` privileges on `public.restaurants` are revoked from `PUBLIC`, `anon`, and `authenticated`, and `restaurants_update_owner` is dropped. All restaurant business profile and operational preference updates must execute through `public.update_restaurant_settings(...)` via the caller's user-scoped JWT client.
+  - Immutable attributes (`id`, `slug`, `is_active`, `created_at`) cannot be mutated via `PATCH /api/restaurants/settings` or direct PostgREST `UPDATE`.
+  - **Phase 3 Permission Matrix:**
+    - `GET /api/restaurants/dashboard` (`get_restaurant_dashboard_summary`): `owner` and `manager` only (`kitchen` and `waiter` receive `403 FORBIDDEN` at both Express middleware and PostgreSQL RPC layers).
+    - `PATCH /api/restaurants/settings` (`update_restaurant_settings`): `owner` only (`manager`, `kitchen`, and `waiter` receive `403 FORBIDDEN` at both Express middleware and PostgreSQL RPC layers).
+  - **Optimistic Concurrency & Lock Ordering:** `update_restaurant_settings` locks `public.restaurants (FOR UPDATE)` → verifies `auth.users` / `profiles` / `restaurant_members` post-lock → compares `settings_version`, matching the top-down lock order of Migrations 001–003 so concurrent staff/invitation activity cannot deadlock or cause false conflicts.
+  - **Privacy-Minimized Recent Activity:** Dashboard activity feeds return only action codes, timestamps, roles, and display names — zero recipient emails, plaintext invitation tokens, or token hashes.
+  - **Frontend Session & Tenant Isolation:** `WorkspaceOverviewPage` and `RestaurantSettingsPage` abort in-flight loads/saves and wipe state on restaurant switches (`restaurantId`), logout, role downgrades, and same-account session replacements (`sessionEpoch`), while guarding dirty edits via `beforeunload` and an in-app confirmation dialog.
+- **Migration 004 Deployment Gate (NOT YET APPLIED TO HOSTED `amwjxkvvnraoynzkyfta`):**
+  1. Complete independent Phase 3 review and approve Migration 004 SHA-256.
+  2. Verify `npx supabase@3.5.0 migration list --linked` shows only Migrations 001–003 applied and `20261214100000_owner_dashboard_and_settings.sql` as the sole pending migration.
+  3. Run `npx supabase@3.5.0 db push --dry-run`, apply via `npx supabase@3.5.0 db push`, and execute `supabase/verification/004_post_migration_audit.sql` confirming 0 `FAIL` rows.
 - **Outstanding Commercial Launch Requirements:**
-  1. Custom SMTP provider for production auth emails and automated staff invitation email delivery (Phase 2.4 intentionally uses secure one-time link sharing until production SMTP is configured).
+  1. Custom SMTP provider for production auth emails and automated staff invitation email delivery.
   2. Production Supabase Auth Site URL, redirect allow-lists, and provider-level account enumeration review.
   3. Formally reviewed Terms of Service and Privacy Policy.
-  4. Continuous post-handshake Socket.IO authorization (revalidation on token expiry, logout, role change, profile deactivation, and membership revocation) before Phase 4 private operational events.
-  5. Owner transfer / multi-owner appointment UX if required post-Phase 2 (owner role cannot be assigned through staff invitations).
+  4. Continuous post-handshake Socket.IO authorization (revalidation on token expiry, logout, role change, profile deactivation, and membership revocation) before Phase 4 private real-time events.
+  5. Owner transfer / multi-owner appointment UX if required post-Phase 3.

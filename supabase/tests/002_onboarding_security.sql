@@ -210,13 +210,17 @@ BEGIN
     RAISE EXCEPTION 'FAIL [S4]: Unsupported currency expected 22023/INVALID_INPUT, got %/%', v_sqlstate, v_hint;
   END IF;
 
-  -- Authorized owner direct UPDATE of public.restaurants to unsupported currency also blocked
+  -- Direct UPDATE of public.restaurants to unsupported currency is blocked by CHECK constraint
+  -- (Executed as postgres so this check remains valid after Migration 004 revokes direct authenticated UPDATE)
+  RESET ROLE;
   v_sqlstate := NULL;
   BEGIN
     UPDATE public.restaurants SET currency = 'ZZZ' WHERE id = v_rest1_id;
   EXCEPTION WHEN check_violation THEN
     v_sqlstate := '23514';
   END;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_owner1_id::text, true);
   IF v_sqlstate <> '23514' THEN
     RAISE EXCEPTION 'FAIL [S4]: Direct restaurants.currency UPDATE to ZZZ was not rejected by chk_restaurants_supported_currency';
   END IF;

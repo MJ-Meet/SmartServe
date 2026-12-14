@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useNavigate, useParams } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -129,6 +129,7 @@ function WorkspaceNavList({ groups, collapsed, onNavigate }) {
 
 export function WorkspaceLayout() {
   const { restaurantId } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const {
     user,
@@ -221,6 +222,15 @@ export function WorkspaceLayout() {
   );
 
   const roleMeta = getRoleMeta(activeRole);
+
+  const currentSectionLabel = useMemo(() => {
+    const path = location.pathname || '';
+    if (path.endsWith('/team')) return 'Team & Staff';
+    if (path.endsWith('/settings')) return 'Settings';
+    if (activeRole === 'kitchen') return 'Kitchen Overview';
+    if (activeRole === 'waiter') return 'Floor Overview';
+    return 'Overview';
+  }, [location.pathname, activeRole]);
 
   const handleRetryVerification = async () => {
     if (!user?.id || !restaurantId) return;
@@ -325,10 +335,10 @@ export function WorkspaceLayout() {
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
-      {/* Desktop collapsible sidebar */}
+      {/* Desktop collapsible sticky sidebar */}
       <aside
         aria-label="Workspace sidebar"
-        className={`hidden shrink-0 flex-col border-r border-line bg-canvas-surface transition-[width] duration-200 lg:flex ${
+        className={`hidden shrink-0 flex-col border-r border-line bg-canvas-surface transition-[width] duration-200 lg:sticky lg:top-0 lg:flex lg:h-screen ${
           sidebarCollapsed ? 'w-[76px]' : 'w-64'
         }`}
       >
@@ -514,15 +524,21 @@ export function WorkspaceLayout() {
             </button>
 
             <div className="min-w-0">
+              <nav aria-label="Breadcrumb" className="hidden items-center gap-1.5 text-[11px] font-medium text-ink-muted sm:flex">
+                <Link to="/workspaces" className="transition-colors hover:text-ink">
+                  Workspaces
+                </Link>
+                <span aria-hidden="true">/</span>
+                <span className="truncate max-w-[180px] text-ink-secondary">{activeRestaurant.name}</span>
+                <span aria-hidden="true">/</span>
+                <span className="text-ink">{currentSectionLabel}</span>
+              </nav>
               <div className="flex items-center gap-2">
                 <p className="truncate text-sm font-bold text-ink sm:text-base">
                   {activeRestaurant.name}
                 </p>
                 <Badge tone={roleMeta.tone}>{roleMeta.label}</Badge>
               </div>
-              <p className="hidden truncate font-mono text-[11px] text-ink-secondary sm:block">
-                /r/{activeRestaurant.slug} · Active Workspace
-              </p>
             </div>
           </div>
 
@@ -545,7 +561,7 @@ export function WorkspaceLayout() {
         </header>
 
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-5xl space-y-5">
+          <div className="mx-auto max-w-6xl space-y-6">
             {workspaceNotice && (
               <div className="flex items-start justify-between gap-3 rounded-2xl border border-[#F0CFA8] bg-[#FDF6EC] px-4 py-3 text-sm text-[#8A4A0B]">
                 <span>{workspaceNotice}</span>

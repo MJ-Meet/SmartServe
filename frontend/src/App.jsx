@@ -1,26 +1,58 @@
-import { useCallback } from 'react';
+import { Suspense, lazy, useCallback } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { AppProvider, useAppContext } from './context/AppContext';
 import { AuthProvider } from './context/AuthContext';
 import { GuestOnlyRoute, OnboardingEligibleRoute, ProtectedRoute } from './components/auth/RouteGuards';
+import { RouteChunkBoundary, RouteLoadingFallback } from './components/common/RouteChunkBoundary';
 import { MainLayout } from './layouts/MainLayout';
-import { WorkspaceLayout } from './layouts/WorkspaceLayout';
 import { HomePage } from './pages/HomePage';
 import { NotFoundPage } from './pages/NotFoundPage';
-import { AccountPage } from './pages/AccountPage';
-import { WorkspacesPage } from './pages/WorkspacesPage';
-import { WorkspaceOverviewPage } from './pages/WorkspaceOverviewPage';
-import { TeamPage } from './pages/TeamPage';
-import { AcceptInvitePage } from './pages/AcceptInvitePage';
-import { OnboardingPage } from './pages/OnboardingPage';
-import { OnboardingSuccessPage } from './pages/OnboardingSuccessPage';
 import { clearPendingOnboardingState } from './utils/onboardingValidation';
-import { LoginPage } from './pages/auth/LoginPage';
-import { RegisterPage } from './pages/auth/RegisterPage';
-import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
-import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
-import { ResetPasswordPage } from './pages/auth/ResetPasswordPage';
-import { AuthCallbackPage } from './pages/auth/AuthCallbackPage';
+
+// Route-level code splitting (Phase 3 Performance Optimization)
+// Keeps HomePage + Auth/App providers lightweight on initial public entry while
+// splitting auth, onboarding, workspace shell, overview, team, settings, and invite chunks.
+const WorkspaceLayout = lazy(() =>
+  import('./layouts/WorkspaceLayout').then((m) => ({ default: m.WorkspaceLayout }))
+);
+const LoginPage = lazy(() => import('./pages/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() =>
+  import('./pages/auth/RegisterPage').then((m) => ({ default: m.RegisterPage }))
+);
+const VerifyEmailPage = lazy(() =>
+  import('./pages/auth/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage }))
+);
+const ForgotPasswordPage = lazy(() =>
+  import('./pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import('./pages/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage }))
+);
+const AuthCallbackPage = lazy(() =>
+  import('./pages/auth/AuthCallbackPage').then((m) => ({ default: m.AuthCallbackPage }))
+);
+
+const AccountPage = lazy(() => import('./pages/AccountPage').then((m) => ({ default: m.AccountPage })));
+const WorkspacesPage = lazy(() =>
+  import('./pages/WorkspacesPage').then((m) => ({ default: m.WorkspacesPage }))
+);
+const OnboardingPage = lazy(() =>
+  import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage }))
+);
+const OnboardingSuccessPage = lazy(() =>
+  import('./pages/OnboardingSuccessPage').then((m) => ({ default: m.OnboardingSuccessPage }))
+);
+const AcceptInvitePage = lazy(() =>
+  import('./pages/AcceptInvitePage').then((m) => ({ default: m.AcceptInvitePage }))
+);
+
+const WorkspaceOverviewPage = lazy(() =>
+  import('./pages/WorkspaceOverviewPage').then((m) => ({ default: m.WorkspaceOverviewPage }))
+);
+const TeamPage = lazy(() => import('./pages/TeamPage').then((m) => ({ default: m.TeamPage })));
+const RestaurantSettingsPage = lazy(() =>
+  import('./pages/RestaurantSettingsPage').then((m) => ({ default: m.RestaurantSettingsPage }))
+);
 
 function AuthWithTenantCleanup({ children }) {
   const { clearWorkspace } = useAppContext();
@@ -57,47 +89,52 @@ export default function App() {
     <BrowserRouter>
       <AppProvider>
         <AuthWithTenantCleanup>
-          <Routes>
-            {/* Guest-only authentication routes */}
-            <Route element={<GuestOnlyRoute />}>
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/register" element={<RegisterPage />} />
-              <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-            </Route>
+          <RouteChunkBoundary>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
+                {/* Guest-only authentication routes */}
+                <Route element={<GuestOnlyRoute />}>
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                </Route>
 
-            {/* Verification, callback & password recovery routes */}
-            <Route path="/verify-email" element={<VerifyEmailPage />} />
-            <Route path="/reset-password" element={<ResetPasswordPage />} />
-            <Route path="/auth/callback" element={<AuthCallbackPage />} />
+                {/* Verification, callback & password recovery routes */}
+                <Route path="/verify-email" element={<VerifyEmailPage />} />
+                <Route path="/reset-password" element={<ResetPasswordPage />} />
+                <Route path="/auth/callback" element={<AuthCallbackPage />} />
 
-            {/* Protected Workspace Shell routes */}
-            <Route element={<ProtectedRoute />}>
-              <Route path="/app/:restaurantId" element={<WorkspaceLayout />}>
-                <Route index element={<WorkspaceIndexRedirect />} />
-                <Route path="overview" element={<WorkspaceOverviewPage />} />
-                <Route path="team" element={<TeamPage />} />
-              </Route>
-            </Route>
+                {/* Protected Workspace Shell routes */}
+                <Route element={<ProtectedRoute />}>
+                  <Route path="/app/:restaurantId" element={<WorkspaceLayout />}>
+                    <Route index element={<WorkspaceIndexRedirect />} />
+                    <Route path="overview" element={<WorkspaceOverviewPage />} />
+                    <Route path="team" element={<TeamPage />} />
+                    <Route path="settings" element={<RestaurantSettingsPage />} />
+                  </Route>
+                </Route>
 
-            {/* Standard layout routes */}
-            <Route element={<MainLayout />}>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/invite" element={<AcceptInvitePage />} />
-              <Route path="/invite/:token" element={<AcceptInvitePage />} />
+                {/* Standard layout routes */}
+                <Route element={<MainLayout />}>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/invite" element={<AcceptInvitePage />} />
+                  <Route path="/invite/:token" element={<AcceptInvitePage />} />
 
-              <Route element={<ProtectedRoute />}>
-                <Route path="/account" element={<AccountPage />} />
-                <Route path="/workspaces" element={<WorkspacesPage />} />
-                <Route path="/onboarding/success" element={<OnboardingSuccessPage />} />
-              </Route>
+                  <Route element={<ProtectedRoute />}>
+                    <Route path="/account" element={<AccountPage />} />
+                    <Route path="/workspaces" element={<WorkspacesPage />} />
+                    <Route path="/onboarding/success" element={<OnboardingSuccessPage />} />
+                  </Route>
 
-              <Route element={<OnboardingEligibleRoute />}>
-                <Route path="/onboarding" element={<OnboardingPage />} />
-              </Route>
+                  <Route element={<OnboardingEligibleRoute />}>
+                    <Route path="/onboarding" element={<OnboardingPage />} />
+                  </Route>
 
-              <Route path="*" element={<NotFoundPage />} />
-            </Route>
-          </Routes>
+                  <Route path="*" element={<NotFoundPage />} />
+                </Route>
+              </Routes>
+            </Suspense>
+          </RouteChunkBoundary>
         </AuthWithTenantCleanup>
       </AppProvider>
     </BrowserRouter>

@@ -193,32 +193,32 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
     ];
   }
 
-  // Owner & Manager management navigation structure
+  // Owner & Manager management navigation structure (Section 24)
   const groups = [
     {
       group: 'Workspace',
       items: [
         { id: 'overview', label: 'Overview', to: `${base}/overview`, icon: 'LayoutDashboard', available: true },
-      ],
-    },
-    {
-      group: 'Menu & Floor',
-      items: [
-        { id: 'menu', label: 'Menu Management', icon: 'UtensilsCrossed', available: false, phase: 'Phase 3' },
-        { id: 'tables', label: 'Tables & QR Codes', icon: 'QrCode', available: false, phase: 'Phase 3' },
-        { id: 'orders', label: 'Orders', icon: 'ClipboardList', available: false, phase: 'Phase 4' },
-        { id: 'kitchen', label: 'Kitchen', icon: 'ChefHat', available: false, phase: 'Phase 4' },
-        { id: 'waiter', label: 'Waiter Operations', icon: 'BellRing', available: false, phase: 'Phase 4' },
-      ],
-    },
-    {
-      group: 'Business & Team',
-      items: [
         { id: 'staff', label: 'Team & Staff', to: `${base}/team`, icon: 'Users', available: true },
-        { id: 'billing', label: 'Billing', icon: 'Receipt', available: false, phase: 'Phase 5' },
-        { id: 'inventory', label: 'Inventory', icon: 'Package', available: false, phase: 'Phase 5' },
-        { id: 'analytics', label: 'Analytics', icon: 'BarChart3', available: false, phase: 'Phase 5' },
-        { id: 'reviews', label: 'Reviews', icon: 'MessageSquare', available: false, phase: 'Phase 5' },
+      ],
+    },
+    {
+      group: 'Restaurant Operations',
+      items: [
+        { id: 'menu', label: 'Menu Management', icon: 'UtensilsCrossed', available: false, phase: 'Phase 4' },
+        { id: 'tables', label: 'Tables & QR', icon: 'QrCode', available: false, phase: 'Phase 5' },
+        { id: 'orders', label: 'Orders', icon: 'ClipboardList', available: false, phase: 'Phase 6' },
+        { id: 'kitchen', label: 'Kitchen', icon: 'ChefHat', available: false, phase: 'Phase 7' },
+        { id: 'waiter', label: 'Waiter Operations', icon: 'BellRing', available: false, phase: 'Phase 7' },
+      ],
+    },
+    {
+      group: 'Business',
+      items: [
+        { id: 'billing', label: 'Billing', icon: 'Receipt', available: false, phase: 'Phase 8' },
+        { id: 'inventory', label: 'Inventory', icon: 'Package', available: false, phase: 'Phase 8' },
+        { id: 'analytics', label: 'Analytics', icon: 'BarChart3', available: false, phase: 'Phase 8' },
+        { id: 'reviews', label: 'Reviews', icon: 'MessageSquare', available: false, phase: 'Phase 8' },
       ],
     },
   ];
@@ -227,7 +227,7 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
     groups.push({
       group: 'Administration',
       items: [
-        { id: 'settings', label: 'Settings', icon: 'Settings', available: false, phase: 'Phase 3' },
+        { id: 'settings', label: 'Settings', to: `${base}/settings`, icon: 'Settings', available: true },
       ],
     });
   }

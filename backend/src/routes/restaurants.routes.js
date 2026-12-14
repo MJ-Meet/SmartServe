@@ -12,6 +12,10 @@ import {
 } from '../controllers/onboarding.controller.js';
 import { getCurrentWorkspaceHandler } from '../controllers/workspace.controller.js';
 import {
+  getDashboardHandler,
+  updateRestaurantSettingsHandler,
+} from '../controllers/dashboard.controller.js';
+import {
   createInvitationHandler,
   getTeamHandler,
   listInvitationsHandler,
@@ -23,6 +27,7 @@ import {
 
 const router = Router();
 const STAFF_ADMIN_ROLES = Object.freeze(['owner', 'manager']);
+const OWNER_ONLY_ROLES = Object.freeze(['owner']);
 
 // First-time onboarding requires requireAuth ONLY (not requireActiveProfile) so
 // verified Auth accounts without a public.profiles row can onboard atomically.
@@ -89,6 +94,22 @@ router.post(
   requireActiveProfile,
   requireRestaurantRole(STAFF_ADMIN_ROLES),
   replaceInvitationHandler
+);
+
+// Phase 3 Owner & Manager Dashboard Summary + Owner-Only Restaurant Settings
+router.get(
+  '/dashboard',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  getDashboardHandler
+);
+router.patch(
+  '/settings',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(OWNER_ONLY_ROLES),
+  updateRestaurantSettingsHandler
 );
 
 export default router;

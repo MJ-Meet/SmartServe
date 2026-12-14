@@ -224,11 +224,8 @@ test.before(async () => {
   assert.equal(errC, null, `Inactive venue onboarding failed: ${errC?.message}`);
   restInactiveId = onboardC.restaurant.id;
 
-  const { error: deactivateRestErr } = await ownerAClient
-    .from('restaurants')
-    .update({ is_active: false })
-    .eq('id', restInactiveId);
-  assert.equal(deactivateRestErr, null, `Could not deactivate Restaurant C: ${deactivateRestErr?.message}`);
+  // Administrative deactivation via postgres (Migration 004 revokes direct authenticated UPDATE on public.restaurants)
+  await runLocalPsql(`UPDATE public.restaurants SET is_active = false WHERE id = '${restInactiveId}';`);
 
   // Onboard Restaurant B as OWNER_B via real RPC
   const ownerBClient = createClient(LOCAL_SUPABASE_URL, LOCAL_PUBLISHABLE_KEY, {

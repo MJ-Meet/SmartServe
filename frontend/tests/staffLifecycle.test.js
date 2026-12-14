@@ -497,7 +497,7 @@ test('S4: AcceptInvitePage token capture, URL scrub, wrong-email recovery, accep
   try {
     // 1. Guest lands on /invite/:token -> token captured in sessionStorage & URL scrubbed to /invite
     root.render(React.createElement(InviteHarness));
-    await waitUntil(() => container.textContent.includes('Sign in to accept'));
+    await waitUntil(() => container.textContent.includes('Sign in to accept') && dom.replacedUrls.includes('/invite'));
     assert.equal(readPendingInvitationToken(), VALID_TOKEN, 'Token must be captured in sessionStorage');
     assert.ok(dom.replacedUrls.includes('/invite'), 'Raw token must be scrubbed from browser URL history');
 

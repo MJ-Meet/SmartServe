@@ -7,6 +7,22 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('@supabase')) return 'vendor-supabase';
+            if (id.includes('react-router') || id.includes('@remix-run')) return 'vendor-router';
+            if (id.includes('/react-dom/') || id.includes('\\react-dom\\') || id.includes('/react/') || id.includes('\\react\\') || id.includes('scheduler')) {
+              return 'vendor-react';
+            }
+            if (id.includes('axios')) return 'vendor-http';
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       port: 5173,
       strictPort: true,

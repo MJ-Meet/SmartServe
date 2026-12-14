@@ -14,7 +14,7 @@ import {
   writeWorkspacePreference,
 } from '../utils/workspaceUtils';
 
-const AppContext = createContext(null);
+export const AppContext = createContext(null);
 
 /**
  * Global application & verified multi-restaurant tenant context.

@@ -1030,7 +1030,7 @@ test('W15-W22 (Real AuthProvider + AppProvider + WorkspaceLayout): automatic S1-
     await waitUntil(() => Boolean(leaveOpSignal));
 
     navFn('/workspaces');
-    await waitUntil(() => container.textContent.includes('Select a restaurant workspace'));
+    await waitUntil(() => container.textContent.includes('Select a restaurant workspace') && cleanedOnLeave === 1);
     assert.equal(cleanedOnLeave, 1, 'Leaving WorkspaceLayout must execute registered socket cleanups');
     assert.equal(leaveOpSignal.aborted, true, 'Leaving WorkspaceLayout must abort active operational requests');
     assert.equal(appCtx.activeRestaurant, null, 'Leaving WorkspaceLayout must clear activeRestaurant');

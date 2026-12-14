@@ -58,6 +58,8 @@ This document defines the REST API conventions, Phase 1 / Migration 001 implemen
 | `P0001` (`HINT: ACTIVE_OWNER_REQUIRED`) | `409` | `ACTIVE_OWNER_REQUIRED` |
 | `P0001` (`HINT: RESTAURANT_NOT_FOUND`) | `404` | `RESTAURANT_NOT_FOUND` |
 | `P0001` (`HINT: ACTIVE_MEMBERSHIP_NOT_FOUND`) | `404` | `ACTIVE_MEMBERSHIP_NOT_FOUND` |
+| `P0001` (`HINT: SETTINGS_VERSION_CONFLICT`) | `409` | `SETTINGS_VERSION_CONFLICT` |
+| `22023` (`HINT: UNSUPPORTED_CURRENCY` / `INVALID_TIMEZONE` / `INVALID_TAX_RATE` / `INVALID_RESTAURANT_NAME` / `INVALID_CONTACT_EMAIL` / `INVALID_CONTACT_PHONE` / `INVALID_ADDRESS`) | `400` | `VALIDATION_ERROR` |
 | `P0001` (unrecognized hint) | `400` | `DATABASE_RULE_VIOLATION` |
 
 ---
@@ -224,3 +226,23 @@ All endpoints below execute through the caller's user-scoped Supabase JWT client
   - `409` (`DUPLICATE_PENDING_INVITATION`, `ALREADY_RESTAURANT_MEMBER`, `INVITATION_ALREADY_ACCEPTED`, `MEMBERSHIP_INACTIVE`, `CONCURRENT_MODIFICATION`, `LAST_ACTIVE_OWNER_REQUIRED`)
   - `410` (`INVITATION_EXPIRED`, `INVITATION_REVOKED`)
   - `429` (`RESTAURANT_INVITATION_QUOTA_EXCEEDED`, `INVITER_INVITATION_QUOTA_EXCEEDED`)
+
+---
+
+## Phase 3 — Owner Dashboard & Restaurant Settings Endpoints
+
+All Phase 3 endpoints execute strictly through the caller's user-scoped Supabase JWT client (`req.supabase`) with zero service-role usage, requiring `Authorization: Bearer <jwt>` and `X-Restaurant-Id: <restaurant_uuid>` on an active restaurant.
+
+### `GET /api/restaurants/dashboard`
+
+- **Middleware chain:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner', 'manager'])` (`kitchen` and `waiter` receive `403 FORBIDDEN`).
+- **Database Execution:** Invokes `public.get_restaurant_dashboard_summary(p_restaurant_id uuid)` and computes deterministic `profileCompleteness` and `readiness` (strictly from verified implemented milestones — workspace creation, business contact/address completeness, operational preferences, and additional team members; never penalizes unreleased Phase 4+ modules).
+- **Success (`200 OK`):** Returns `{ actorRole, restaurant (including settingsVersion), metrics: { activeTeamCount, ownerCount, managerCount, kitchenCount, waiterCount, pendingInvitationsCount }, profileCompleteness, readiness, recentActivity }`. `pendingInvitationsCount` is an exact untruncated count of unexpired, unaccepted, unrevoked, unsuperseded invitations; `recentActivity` returns up to 8 privacy-minimized audit entries (actor/target names and roles only; zero emails, tokens, or hashes).
+
+### `PATCH /api/restaurants/settings`
+
+- **Middleware chain:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner'])` (`manager`, `kitchen`, and `waiter` receive `403 FORBIDDEN`).
+- **Strict Allow-List Request Body:** Accepts only `settingsVersion` (positive integer for optimistic concurrency) and the 12 editable fields: `name`, `description`, `contactEmail`, `contactPhone`, `address: { line1, city, state, postalCode, country }`, `currency` (12 ISO 4217 allow-listed codes), `timezone` (valid IANA timezone verified against `pg_catalog.pg_timezone_names`), and `taxRatePercent` (`0`–`100`, rounded to 2 decimal places). Any forbidden/unknown field (`id`, `slug`, `isActive`, `role`, `createdAt`, etc.) is rejected with `400 VALIDATION_ERROR`.
+- **Database Execution:** Invokes `public.update_restaurant_settings(...)`, re-verifying authoritative `auth.users` eligibility, active profile, active restaurant, and active `owner` membership after acquiring `restaurants(id) FOR UPDATE`, incrementing `settings_version`, and logging `'restaurant_settings_updated'` in `public.restaurant_staff_audit_logs`.
+- **Success (`200 OK`):** Returns `{ restaurant }` with the incremented `settingsVersion`.
+- **Conflict (`409 SETTINGS_VERSION_CONFLICT`):** Returned when another concurrent session updated settings first; the frontend preserves the owner's draft, loads the latest server values, and offers explicit reconciliation.

@@ -277,12 +277,12 @@ test('Migration 003 synchronized concurrency suite across READ COMMITTED, REPEAT
       assert.ok(!c5Acc.stderr.includes('deadlock') && !c5Dem.stderr.includes('deadlock'), `[${iso}] C5: no deadlock`);
       assert.ok(c5Acc.ok || c5Dem.ok, `[${iso}] C5: at least 1 must succeed`);
 
-      // C6: Acceptance racing against restaurant deactivation
+      // C6: Acceptance racing against administrative restaurant deactivation
       const inv4 = await createInvite(owner.id, restId, t4.email, 'waiter');
       const [c6Acc, c6Deact] = await runSynchronizedPair(
         iso,
         authStmt(t4.id, `SELECT public.accept_restaurant_invitation('${inv4.token}');`),
-        authStmt(owner.id, `UPDATE public.restaurants SET is_active = false WHERE id = '${restId}';`)
+        `UPDATE public.restaurants SET is_active = false WHERE id = '${restId}';`
       );
       assert.ok(!c6Acc.stderr.includes('deadlock') && !c6Deact.stderr.includes('deadlock'), `[${iso}] C6: no deadlock`);
       assert.ok(c6Acc.ok || c6Deact.ok, `[${iso}] C6: at least 1 must succeed`);

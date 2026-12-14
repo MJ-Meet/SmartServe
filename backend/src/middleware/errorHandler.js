@@ -111,6 +111,12 @@ const P0001_HINT_MAP = Object.freeze({
     code: 'MEMBERSHIP_INACTIVE',
     message: 'This staff membership is already inactive.',
   },
+  SETTINGS_VERSION_CONFLICT: {
+    statusCode: 409,
+    code: 'SETTINGS_VERSION_CONFLICT',
+    message:
+      'Restaurant settings were updated by another session. Reload the latest values before saving your changes.',
+  },
 });
 
 const FORBIDDEN_HINT_MAP = Object.freeze({
@@ -254,6 +260,45 @@ const mapPostgresError = (err) => {
           statusCode: 400,
           code: 'VALIDATION_ERROR',
           message: 'A valid recipient email address is required',
+          details: null,
+        };
+      }
+      if (hint === 'UNSUPPORTED_CURRENCY') {
+        return {
+          statusCode: 400,
+          code: 'UNSUPPORTED_CURRENCY',
+          message: 'The selected currency code is not supported.',
+          details: null,
+        };
+      }
+      if (hint === 'INVALID_TIMEZONE') {
+        return {
+          statusCode: 400,
+          code: 'INVALID_TIMEZONE',
+          message: 'Please provide a valid IANA timezone identifier.',
+          details: null,
+        };
+      }
+      if (hint === 'INVALID_TAX_RATE') {
+        return {
+          statusCode: 400,
+          code: 'INVALID_TAX_RATE',
+          message: 'Tax rate must be between 0 and 100.',
+          details: null,
+        };
+      }
+      if (
+        hint === 'INVALID_SETTINGS_VERSION' ||
+        hint === 'INVALID_RESTAURANT_NAME' ||
+        hint === 'INVALID_DESCRIPTION' ||
+        hint === 'INVALID_CONTACT_EMAIL' ||
+        hint === 'INVALID_CONTACT_PHONE' ||
+        hint === 'INVALID_ADDRESS'
+      ) {
+        return {
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'One or more restaurant settings fields failed validation.',
           details: null,
         };
       }
