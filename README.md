@@ -68,7 +68,7 @@ SmartServe puts four experiences on one secure backbone:
 ### ⚙️ Restaurant Settings
 - Business profile, address, currency, IANA timezone, tax rate
 - Optimistic concurrency (`settings_version`) with draft-preserving conflict recovery
-- Owner-only, enforced in UI, Express **and** PostgreSQL
+- Owner-only, enforced in UI, Express **and** PostgreSQL (`createBrowserRouter` unsaved-change guard)
 
 </td>
 </tr>
@@ -104,7 +104,7 @@ flowchart LR
 
 | Layer | Technologies |
 | --- | --- |
-| **Frontend** | React 18 · Vite 6 · Tailwind CSS · React Router · Axios · Lucide · `@supabase/supabase-js` |
+| **Frontend** | React 18 · Vite 6 · Tailwind CSS · React Router v7 (Data Router) · Axios · Lucide · `@supabase/supabase-js` |
 | **Backend** | Node.js (ESM) · Express · Socket.IO · `@supabase/supabase-js` |
 | **Data &amp; Auth** | Supabase PostgreSQL 17 · Row Level Security · Supabase Auth |
 | **Art** | Blender 5.3 (Cycles) renders shipped as lightweight WebP — no runtime 3D engine |
@@ -164,7 +164,7 @@ npm run dev:frontend    # http://localhost:5173
 | 001 | `init_core_schema` — profiles, restaurants, members, RLS, triggers, RPCs | ✅ Applied &amp; immutable |
 | 002 | `onboarding_quotas_idempotency` — quotas, idempotent onboarding | ✅ Applied &amp; immutable |
 | 003 | `staff_invitations_and_permissions` — invitations, hierarchy, audit log | ✅ Applied &amp; immutable |
-| 004 | `owner_dashboard_and_settings` — `settings_version`, dashboard &amp; settings RPCs | ⏳ Verified locally, pending hosted deployment |
+| 004 | `owner_dashboard_and_settings` — `settings_version`, dashboard &amp; settings RPCs | ✅ Applied &amp; immutable |
 
 Apply with the pinned CLI: `npx supabase@3.5.0 db push` (dry-run first with `--dry-run`).
 
@@ -175,8 +175,8 @@ Apply with the pinned CLI: `npx supabase@3.5.0 db push` (dry-run first with `--d
 ## ✦ Testing
 
 ```bash
-npm --prefix backend  test                    # 23 offline unit/regression tests
-npm --prefix frontend test                    # 29 mounted lifecycle tests
+npm --prefix backend  test                    # 24 offline unit/regression tests
+npm --prefix frontend test                    # 31 mounted lifecycle tests
 npm --prefix frontend run build               # production build
 
 # Against a disposable LOCAL Supabase stack only (hosted URLs are refused):
@@ -199,7 +199,7 @@ SmartServe/
 └── docs/          architecture · database schema · API · security · creative assets
 ```
 
-📚 **Docs:** [Architecture](docs/architecture.md) · [Database Schema](docs/database-schema.md) · [API](docs/api-documentation.md) · [Security](docs/security.md) · [Creative Assets](docs/creative-assets.md)
+📚 **Docs:** [Architecture](docs/architecture.md) · [Database Schema](docs/database-schema.md) · [API](docs/api-documentation.md) · [Security](docs/security.md) · [Creative Assets](docs/creative-assets.md) · [Blender 3D](design/blender/phase-3/README.md) · [DB Tests](supabase/tests/README.md)
 
 ---
 
