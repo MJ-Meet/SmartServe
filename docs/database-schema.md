@@ -1,136 +1,183 @@
-# SmartServe — Database Schema Design (Supabase PostgreSQL)
+<div align="center">
 
-SmartServe uses **Supabase PostgreSQL** with **UUID primary keys**, **composite foreign keys**, **explicit least-privilege PostgreSQL grants**, and **Row Level Security (RLS)**.
+<img src="assets/brand-cloche.webp" alt="SmartServe terracotta cloche emblem" width="110" />
 
-- **Migration `001` (Implemented in `supabase/migrations/20261209095000_init_core_schema.sql`):** `public.restaurants`, `public.profiles`, `public.restaurant_members`, triggers, hardened `SECURITY DEFINER` helpers & RPCs, explicit grants, RLS policies, and pre-commit assertions.
-- **Migrations `002`–`004` (Planned for Phases 3–5):** `tables`, `menu_categories`, `menu_items`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests`, `inventory_items`, `bills`.
+# ✦ Database Schema Design
+
+### *Supabase PostgreSQL 17 with UUID keys, composite integrity, fail-closed grants &amp; RLS.*
+
+[🏠 Home](../README.md) · [Architecture](architecture.md) · **Database Schema** · [API Docs](api-documentation.md) · [Security](security.md) · [Creative Assets](creative-assets.md) · [Blender 3D](../design/blender/phase-3/README.md) · [DB Tests](../supabase/tests/README.md)
+
+<br/>
+
+![Postgres](https://img.shields.io/badge/POSTGRESQL-17.12-C85A32?style=for-the-badge&labelColor=1A1714)
+![Inventory](https://img.shields.io/badge/11_TABLES_·_31_FUNCS-4_POLICIES-D4A86A?style=for-the-badge&labelColor=1A1714)
+![Audit](https://img.shields.io/badge/HOSTED_AUDIT-87_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
+
+</div>
 
 ---
 
-## 1. Core Identity & Multi-Restaurant Relationship (Migration 001)
+## ✦ Entity Relationship Overview
 
-```text
-auth.users (Supabase Auth — sole source of truth for email & password)
-    │ (1:1 via id ON DELETE CASCADE)
-    ▼
-public.profiles (global user profile — intentionally stores NO email column)
-    │ (1:N via user_id ON DELETE CASCADE)
-    ▼
-public.restaurant_members [UNIQUE (restaurant_id, user_id)]
-    │ (N:1 via restaurant_id ON DELETE CASCADE)
-    ▼
-public.restaurants (root tenant)
+```mermaid
+erDiagram
+    AUTH_USERS ||--|| PROFILES : "1:1 id (CASCADE)"
+    PROFILES ||--o{ RESTAURANT_MEMBERS : "1:N user_id (CASCADE)"
+    RESTAURANTS ||--o{ RESTAURANT_MEMBERS : "1:N restaurant_id (CASCADE)"
+    RESTAURANTS ||--o{ RESTAURANT_INVITATIONS : "1:N restaurant_id"
+    RESTAURANTS ||--o{ RESTAURANT_STAFF_AUDIT_LOGS : "1:N restaurant_id"
+    AUTH_USERS ||--o| ACCOUNT_ONBOARDING_QUOTAS : "1:1 quota"
+    AUTH_USERS ||--o{ RESTAURANT_CREATION_LEDGER : "1:N creations"
+    AUTH_USERS ||--o{ ONBOARDING_IDEMPOTENCY_KEYS : "1:N request_id"
+    AUTH_USERS ||--o| STAFF_INVITATION_INVITER_QUOTAS : "1:1 inviter quota"
 ```
 
----
-
-## 2. Migration 001 Tables
-
-### `public.restaurants`
-| Column | Type | Constraints / Defaults |
-| --- | --- | --- |
-| `id` | `uuid` | `PRIMARY KEY DEFAULT gen_random_uuid()` |
-| `name` | `text` | `NOT NULL`, `CHECK (btrim(name) <> '')` |
-| `slug` | `text` | `NOT NULL UNIQUE` (`uq_restaurants_slug`), lowercase alphanumeric-hyphen regex |
-| `description` | `text` | Optional, non-blank when present |
-| `contact_email` | `text` | Optional, lowercase valid email when present |
-| `contact_phone` | `text` | Optional, non-blank when present |
-| `address_line1..country` | `text` | Optional address fields |
-| `currency` | `text` | `NOT NULL DEFAULT 'INR'`, `CHECK (currency ~ '^[A-Z]{3}$')` |
-| `timezone` | `text` | `NOT NULL DEFAULT 'Asia/Kolkata'` |
-| `tax_rate_percent` | `numeric(5,2)` | `NOT NULL DEFAULT 0`, `CHECK (0 <= tax_rate_percent <= 100)` |
-| `is_active` | `boolean` | `NOT NULL DEFAULT true` |
-| `created_at` / `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()`, `updated_at` maintained via trigger |
-
-### `public.profiles`
-| Column | Type | Constraints / Defaults |
-| --- | --- | --- |
-| `id` | `uuid` | `PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE` |
-| `full_name` | `text` | `NOT NULL`, `CHECK (btrim(full_name) <> '')` |
-| `phone` | `text` | Optional, non-blank when present |
-| `is_active` | `boolean` | `NOT NULL DEFAULT true` |
-| `last_login_at` | `timestamptz` | `DEFAULT NULL` |
-| `created_at` / `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` |
-
-> **Single Source of Truth for Email:** `public.profiles` intentionally has **no `email` column**. Authentication email is managed exclusively in `auth.users`.
-
-### `public.restaurant_members`
-| Column | Type | Constraints / Defaults |
-| --- | --- | --- |
-| `id` | `uuid` | `PRIMARY KEY DEFAULT gen_random_uuid()` |
-| `restaurant_id` | `uuid` | `NOT NULL REFERENCES public.restaurants(id) ON DELETE CASCADE` |
-| `user_id` | `uuid` | `NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE` |
-| `role` | `text` | `NOT NULL CHECK (role IN ('owner', 'manager', 'kitchen', 'waiter'))` |
-| `is_active` | `boolean` | `NOT NULL DEFAULT true` |
-| `created_at` / `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` |
-
-- **Unique constraint:** `uq_restaurant_members_restaurant_user UNIQUE (restaurant_id, user_id)` (supports multi-restaurant memberships and serves as composite FK target for future tenant tables).
-- **Partial indexes:** `idx_restaurant_members_active_user (user_id) WHERE is_active = true`, `idx_restaurant_members_active_restaurant_role (restaurant_id, role) WHERE is_active = true`.
+> **Single Source of Truth for Email:** `public.profiles` intentionally stores **zero `email` column**. Email and password belong strictly to Supabase-managed `auth.users`.
 
 ---
 
-## 3. Functions, Triggers & Security Invariants (Migration 001)
+## ✦ Applied Migrations (Hosted &amp; Immutable)
 
-All 15 Migration 001 functions are explicitly owned by `postgres`, use `SET search_path = ''` with fully schema-qualified identifiers, and have `EXECUTE` revoked from `PUBLIC` and `anon`.
-
-### Approved `authenticated` Helpers & RPCs (9 Functions)
-- **RLS Helpers (6):** `is_restaurant_member(uuid)`, `has_restaurant_role(uuid, text[])`, `is_restaurant_admin(uuid)`, `is_restaurant_owner(uuid)`, `shares_restaurant_with(uuid)` (active caller & active target membership + profile), `is_admin_of_member(uuid)`.
-- **RPCs (3):**
-  - `get_restaurant_coworkers(uuid)` — Non-PII coworker directory returning only `(user_id, full_name, role)` for active members (omits `phone`, `email`, and `last_login_at`).
-  - `onboard_restaurant_owner(...)` — Atomic onboarding reading authoritative `email` & `email_confirmed_at` from `auth.users` via `auth.uid()`, rejecting unconfirmed/banned/deleted/deactivated accounts, upserting `profiles`, creating `restaurants`, and inserting hardcoded `role = 'owner'` on the new restaurant.
-  - `leave_restaurant(uuid)` — Voluntary self-offboarding using `auth.uid()`, verifying active profile and active membership *before* locking `restaurants(id) FOR UPDATE` (eliminating existence oracles & cross-tenant lock contention while keeping top-down lock order for verified members), setting only caller's own `is_active = false`, while `trg_30_restaurant_members_last_owner` still enforces last-owner protection unconditionally.
-
-### Trigger Functions (6 Functions — Zero `PUBLIC`/`anon`/`authenticated` `EXECUTE`)
-| Table | Order | Trigger | Purpose |
-| --- | --- | --- | --- |
-| `restaurant_members` | 1 | `trg_10_restaurant_members_enforce_hierarchy` (`BEFORE INSERT OR UPDATE`, `SECURITY INVOKER`) | Enforces owner/manager role hierarchy (owners appoint all roles; managers appoint/edit `kitchen` & `waiter` only) and blocks direct self-`UPDATE` for `authenticated`. |
-| `restaurant_members` | 2 | `trg_20_restaurant_members_validate_target_profile` (`BEFORE INSERT OR UPDATE OF is_active`, `SECURITY DEFINER`) | Touches `profiles(id)` (`SET updated_at = now()`) for `READ COMMITTED` + `REPEATABLE READ` concurrency safety and blocks active membership creation/reactivation for missing or deactivated profiles (`HINT = 'TARGET_PROFILE_INACTIVE'`). |
-| `restaurant_members` | 3 | `trg_30_restaurant_members_last_owner` (`AFTER UPDATE OR DELETE`, `SECURITY DEFINER`) | Evaluates post-modification active owner count directly, touches `restaurants(id)` (`SET updated_at = now()`) to serialize concurrent removals and prevent `REPEATABLE READ`/`SERIALIZABLE` write-skew, and enforces ≥1 active owner on **both active and inactive** restaurants (`HINT = 'LAST_ACTIVE_OWNER_REQUIRED'`); allows admin `DELETE FROM restaurants` cascade when parent row is `NOT FOUND`. |
-| `restaurant_members` | 4 | `trg_40_restaurant_members_set_updated_at` (`BEFORE UPDATE`) | Updates `updated_at`. |
-| `profiles` | 1 | `trg_10_profiles_block_with_active_memberships` (`BEFORE UPDATE OF is_active OR DELETE`, `SECURITY DEFINER`) | Blocks profile deactivation or deletion (including `auth.users` cascade) while any active membership exists (`HINT = 'ACTIVE_MEMBERSHIPS_EXIST'`). |
-| `restaurants` | 1 | `trg_10_restaurants_guard_reactivation` (`BEFORE UPDATE OF is_active`, `SECURITY DEFINER`) | Defense-in-depth: blocks reopening (`is_active: false -> true`) without ≥1 active owner (`HINT = 'ACTIVE_OWNER_REQUIRED'`). |
+| # | Migration File | Scope | Status |
+| :---: | --- | --- | :---: |
+| `001` | [`20261209095000_init_core_schema.sql`](../supabase/migrations/20261209095000_init_core_schema.sql) | Core identity (`profiles`, `restaurants`, `restaurant_members`), triggers, RLS helpers &amp; `leave_restaurant` | ✅ Applied |
+| `002` | [`20261210103000_onboarding_quotas_idempotency.sql`](../supabase/migrations/20261210103000_onboarding_quotas_idempotency.sql) | Hardened 16-arg `onboard_restaurant_owner`, creation quotas, ledger &amp; idempotency keys | ✅ Applied |
+| `003` | [`20261213120000_staff_invitations_and_permissions.sql`](../supabase/migrations/20261213120000_staff_invitations_and_permissions.sql) | Staff invitations, hierarchy RPCs, staff audit logs, revokes direct `restaurant_members` writes | ✅ Applied |
+| `004` | [`20261214100000_owner_dashboard_and_settings.sql`](../supabase/migrations/20261214100000_owner_dashboard_and_settings.sql) | `settings_version`, owner dashboard &amp; settings RPCs, revokes direct `restaurants` writes | ✅ Applied |
 
 ---
 
-## 4. Explicit Privileges & RLS Summary
+## ✦ Core Tables (Migration 001 + Migration 004)
 
-- **`anon`:** Zero table or function privileges.
-- **`authenticated`:**
-  - `restaurants`: `SELECT` (member RLS), column-restricted `UPDATE` (owner RLS; `id`/`created_at`/`updated_at` excluded), no `INSERT`/`DELETE`.
-  - `profiles`: `SELECT` (self or admin of shared restaurant only — ordinary staff cannot read coworker `phone`), column-restricted `UPDATE (full_name, phone)` (active self RLS), no `INSERT`/`DELETE`.
-  - `restaurant_members`: `SELECT` (self or tenant member RLS), column-restricted hierarchy-gated `INSERT (restaurant_id, user_id, role, is_active)` (`id`/`created_at`/`updated_at` excluded), column-restricted `UPDATE (role, is_active)` for `user_id <> auth.uid()` only, no `DELETE`.
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🏛️ `public.restaurants`
+| Column | Type / Constraint |
+| --- | --- |
+| `id` | `uuid PRIMARY KEY DEFAULT gen_random_uuid()` |
+| `name` | `text NOT NULL`, `btrim(name) <> ''` |
+| `slug` | `text NOT NULL UNIQUE` (`uq_restaurants_slug`) |
+| `description` | `text` (non-blank if set) |
+| `contact_email` / `phone` | Optional validated contact fields |
+| `address_line1..country` | Optional international address fields |
+| `currency` | `text NOT NULL DEFAULT 'INR'` (`^[A-Z]{3}$`) |
+| `timezone` | `text NOT NULL DEFAULT 'Asia/Kolkata'` |
+| `tax_rate_percent` | `numeric(5,2) NOT NULL DEFAULT 0` (`0..100`) |
+| `settings_version` | `integer NOT NULL DEFAULT 1` (`>= 1`) *(M004)* |
+| `is_active` | `boolean NOT NULL DEFAULT true` |
+| `created_at` / `updated_at` | `timestamptz NOT NULL DEFAULT now()` |
+
+</td>
+<td width="50%" valign="top">
+
+### 👤 `public.profiles`
+| Column | Type / Constraint |
+| --- | --- |
+| `id` | `uuid PK REFERENCES auth.users(id) ON DELETE CASCADE` |
+| `full_name` | `text NOT NULL`, `btrim(full_name) <> ''` |
+| `phone` | `text` (non-blank if set) |
+| `is_active` | `boolean NOT NULL DEFAULT true` |
+| `last_login_at` | `timestamptz DEFAULT NULL` |
+| `created_at` / `updated_at` | `timestamptz NOT NULL DEFAULT now()` |
+
+### 🪪 `public.restaurant_members`
+| Column | Type / Constraint |
+| --- | --- |
+| `id` | `uuid PRIMARY KEY DEFAULT gen_random_uuid()` |
+| `restaurant_id` | `uuid NOT NULL REFERENCES restaurants(id) CASCADE` |
+| `user_id` | `uuid NOT NULL REFERENCES profiles(id) CASCADE` |
+| `role` | `text NOT NULL CHECK IN ('owner','manager','kitchen','waiter')` |
+| `is_active` | `boolean NOT NULL DEFAULT true` |
+| `UNIQUE` | `(restaurant_id, user_id)` + partial active indexes |
+
+</td>
+</tr>
+</table>
 
 ---
 
-## 5. Applied Migration 002 & Pending Migration 003
+## ✦ Migration Breakdown & Security Architecture
 
-### Migration 002 — Onboarding Quotas & Idempotency (`20261210103000_onboarding_quotas_idempotency.sql`, Applied & Immutable)
-- Replaced legacy 15-arg `onboard_restaurant_owner` with hardened 16-arg `onboard_restaurant_owner(p_request_id uuid, ...)`.
-- Added 4 fail-closed internal tables (zero `PUBLIC`/`anon`/`authenticated` grants, RLS enabled): `public.onboarding_policy_settings`, `public.account_onboarding_quotas`, `public.restaurant_creation_ledger`, `public.onboarding_idempotency_keys`.
+<details open>
+<summary><b>Migration 001 — Core RLS Helpers, RPCs &amp; Safety Triggers</b></summary>
 
-### Migration 003 — Staff Invitations & Permissions (`20261213120000_staff_invitations_and_permissions.sql`, Applied & Immutable)
-- **Direct Mutation Hardening:** Revokes both table-level `INSERT`/`UPDATE`/`DELETE` AND obsolete Migration 001 column-level `INSERT (restaurant_id, user_id, role, is_active)` and `UPDATE (role, is_active)` privileges on `public.restaurant_members` from `PUBLIC`, `anon`, and `authenticated`, and drops `restaurant_members_insert_by_hierarchy` and `restaurant_members_update_by_hierarchy` (retaining `SELECT` RLS and all Migration 001 triggers).
-- **New Fail-Closed Tables (4 tables, RLS enabled, zero `PUBLIC`/`anon`/`authenticated` table or column privileges):**
-  - `public.staff_invitation_policy_settings` — singleton policy table (`default_expiry_hours = 72`, `max_pending_per_restaurant = 25`, `max_creations_per_inviter_window = 10`, `inviter_window_seconds = 3600`).
-  - `public.staff_invitation_inviter_quotas` — per-inviter concurrency lock anchor & lifetime creation counters (`user_id` FK to `auth.users ON DELETE CASCADE`).
-  - `public.restaurant_invitations` — tenant-scoped invitations storing normalized `recipient_email`, constrained `role IN ('manager', 'kitchen', 'waiter')`, unique SHA-256 `token_hash` (`^[0-9a-f]{64}$`, never plaintext token), `invited_by`, `expires_at`, `accepted_at`, `accepted_by`, `revoked_at`, `revoked_by`, `superseded_at`, `replaced_by_invitation_id`, mutually exclusive terminal check constraints, and partial unique index `uq_restaurant_invitations_open_email` enforcing at most one open invitation per `(restaurant_id, recipient_email)`.
-  - `public.restaurant_staff_audit_logs` — privacy-minimized staff lifecycle audit trail (`invitation_created`, `invitation_revoked`, `invitation_replaced`, `invitation_accepted`, `member_role_changed`, `member_revoked`).
-- **New Functions (12 total — all `OWNER TO postgres`, `SET search_path = ''`, zero `PUBLIC`/`anon` `EXECUTE`):**
-  - **4 `SECURITY INVOKER` Internal Helpers (zero `authenticated` `EXECUTE`):** `generate_invitation_token()`, `hash_invitation_token(text)`, `can_actor_manage_staff_role(text, text)`, `assert_eligible_auth_account(uuid, boolean)`.
-  - **8 `SECURITY DEFINER` RPCs (`EXECUTE` granted only to `authenticated`):** `create_restaurant_invitation(uuid, text, text)`, `revoke_restaurant_invitation(uuid, uuid)`, `replace_restaurant_invitation(uuid, uuid)`, `accept_restaurant_invitation(text)`, `get_restaurant_team(uuid)`, `list_restaurant_invitations(uuid)`, `update_restaurant_member_role(uuid, uuid, text)`, `revoke_restaurant_member(uuid, uuid)`. All 8 enforce authoritative `auth.users` account eligibility (existence, `deleted_at IS NULL`, not banned, confirmed email) via `assert_eligible_auth_account`, and mutating RPCs re-verify eligibility after acquiring locks.
-- **Audit & Test Suites:** `supabase/verification/003_post_migration_audit.sql` (strict 84-check M001+M002+M003 audit), `supabase/tests/003_staff_security.sql`, and `supabase/tests/003_concurrency.test.mjs`.
+<br/>
 
-### Migration 004 — Owner Dashboard Summary & Hardened Settings RPC (`20261214100000_owner_dashboard_and_settings.sql`, Pending Independent Phase 3 Review)
-- **Optimistic Concurrency Column:** Adds `public.restaurants.settings_version integer NOT NULL DEFAULT 1 CONSTRAINT chk_restaurants_settings_version_positive CHECK (settings_version >= 1)`, decoupled from `restaurants.updated_at` (which Migration 001/003 row locks touch for concurrency serialization) so staff/invitation activity never triggers false settings edit conflicts.
-- **Audit Action Extension:** Extends `public.restaurant_staff_audit_logs.action` CHECK constraint to include `'restaurant_settings_updated'`.
-- **Direct Restaurant Mutation Hardening:** Revokes table-level AND all 14 Migration 001 column-level `UPDATE` privileges on `public.restaurants` from `PUBLIC`, `anon`, and `authenticated`, and drops `restaurants_update_owner` policy (preserving `restaurants_select_member` RLS and all existing triggers; exact 4 active RLS policies schema-wide). Direct Supabase clients can no longer bypass `settings_version`, `slug`/`is_active` immutability, `pg_timezone_names` validation, or `auth.users` ban checks.
-- **New Hardened `SECURITY DEFINER` RPCs (2 functions — `OWNER TO postgres`, `SET search_path = ''`, `EXECUTE` granted only to `authenticated`, zero `PUBLIC`/`anon` grants; 31 total managed functions schema-wide):**
-  - `public.get_restaurant_dashboard_summary(uuid)` — Owner & Manager only; enforces `assert_eligible_auth_account(auth.uid(), true)`, active profile, active restaurant, and active membership; returns verified restaurant with `settings_version`, exact active team counts by role, exact untruncated unexpired pending invitation count, and up to 8 privacy-minimized recent audit entries (actor/target names and roles only; zero emails, tokens, or hashes).
-  - `public.update_restaurant_settings(uuid, integer, text, text, text, text, text, text, text, text, text, text, text, numeric)` — Owner only; locks `public.restaurants FOR UPDATE`, re-verifies authoritative `auth.users` eligibility, active profile, active restaurant, and active `owner` membership post-lock, enforces `settings_version` equality (`HINT = 'SETTINGS_VERSION_CONFLICT'`), validates all 12 editable fields (including `pg_catalog.pg_timezone_names` and the 12-currency allow-list), atomically increments `settings_version`, and logs `'restaurant_settings_updated'`.
-- **Audit & Test Suites:** `supabase/verification/004_post_migration_audit.sql` (31-function matrix, zero unexpected `SECURITY DEFINER` functions, zero direct `restaurants`/`restaurant_members` mutations, exact 4 RLS policies), `supabase/tests/004_dashboard_and_settings_security.sql`, and `supabase/tests/004_settings_concurrency.test.mjs` (`S1`–`S3` across `READ COMMITTED`, `REPEATABLE READ`, and `SERIALIZABLE`).
+All Migration 001 functions are explicitly owned by `postgres`, use `SET search_path = ''`, and revoke `EXECUTE` from `PUBLIC` and `anon`.
 
-## 6. Planned Future Migrations (`005`–`007`)
+- **6 RLS Helpers (`authenticated`):** `is_restaurant_member(uuid)`, `has_restaurant_role(uuid, text[])`, `is_restaurant_admin(uuid)`, `is_restaurant_owner(uuid)`, `shares_restaurant_with(uuid)`, `is_admin_of_member(uuid)`.
+- **Core RPCs (`authenticated`):**
+  - `get_restaurant_coworkers(uuid)` — Non-PII coworker directory `(user_id, full_name, role)` omitting `phone`, `email`, and `last_login_at`.
+  - `leave_restaurant(uuid)` — Voluntary self-offboarding via `auth.uid()`; checks profile &amp; membership before locking `restaurants(id) FOR UPDATE` (zero existence oracles).
+- **Critical Integrity Triggers (13 enabled schema-wide across M001–M004):**
+  - `trg_10_restaurant_members_enforce_hierarchy` (`BEFORE INSERT OR UPDATE`) — Enforces role hierarchy (`owner` > `manager` > `kitchen`/`waiter`).
+  - `trg_20_restaurant_members_validate_target_profile` (`BEFORE INSERT OR UPDATE OF is_active`) — Touches `profiles` for `READ COMMITTED` / `REPEATABLE READ` safety &amp; blocks inactive target profiles (`TARGET_PROFILE_INACTIVE`).
+  - `trg_30_restaurant_members_last_owner` (`AFTER UPDATE OR DELETE`) — Serializes on parent `restaurants(id)` and guarantees ≥ 1 active owner on **active and inactive** restaurants (`LAST_ACTIVE_OWNER_REQUIRED`), while allowing clean cascade on `DELETE FROM restaurants`.
+  - `trg_10_profiles_block_with_active_memberships` (`BEFORE UPDATE OF is_active OR DELETE`) — Blocks deactivation/deletion (including `auth.users` cascade) while any active membership exists (`ACTIVE_MEMBERSHIPS_EXIST`).
+  - `trg_10_restaurants_guard_reactivation` (`BEFORE UPDATE OF is_active`) — Prevents reopening an inactive restaurant without ≥ 1 active owner (`ACTIVE_OWNER_REQUIRED`).
 
-- **Migration `005` (Phase 4):** `public.tables`, `public.menu_categories`, `public.menu_items` with composite FKs `(restaurant_id, category_id)` and RLS.
-- **Migration `006` (Phase 5):** `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `public.orders`, `public.order_items`, `public.order_status_history`, `public.service_requests` with 3-column table/session composite FKs and RLS.
-- **Migration `007` (Phase 6):** `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) and RLS.
+</details>
+
+<details>
+<summary><b>Migration 002 — Onboarding Quotas &amp; Idempotency (4 Internal Tables)</b></summary>
+
+<br/>
+
+- Replaces legacy 15-arg onboarding RPC with hardened 16-arg `onboard_restaurant_owner(p_request_id uuid, ...)` (`OWNER TO postgres`, `SECURITY DEFINER`, `SET search_path = ''`).
+- Introduces **4 fail-closed internal tables** (RLS enabled, **zero** `PUBLIC`/`anon`/`authenticated` privileges):
+  - `public.onboarding_policy_settings` (`3` lifetime creations, `2` per `86400s` rolling window)
+  - `public.account_onboarding_quotas`
+  - `public.restaurant_creation_ledger`
+  - `public.onboarding_idempotency_keys`
+
+</details>
+
+<details>
+<summary><b>Migration 003 — Staff Invitations, Hierarchy RPCs &amp; Direct-Write Closure</b></summary>
+
+<br/>
+
+- **Closes Direct Mutations:** Revokes all table-level and Migration 001 column-level `INSERT`/`UPDATE`/`DELETE` grants on `public.restaurant_members` and drops direct hierarchy insert/update policies (keeping `restaurant_members_select_self_or_tenant`).
+- **4 Fail-Closed Internal Tables** (zero `PUBLIC`/`anon`/`authenticated` grants):
+  - `public.staff_invitation_policy_settings` (`72h` expiry, `25` max pending/restaurant, `10` creations/`3600s` per inviter)
+  - `public.staff_invitation_inviter_quotas`
+  - `public.restaurant_invitations` (SHA-256 `token_hash` regex `^[0-9a-f]{64}$`, `uq_restaurant_invitations_open_email` partial unique index)
+  - `public.restaurant_staff_audit_logs`
+- **12 Functions:** 4 internal `SECURITY INVOKER` helpers (`generate_invitation_token`, `hash_invitation_token`, `can_actor_manage_staff_role`, `assert_eligible_auth_account`) + 8 hardened `SECURITY DEFINER` RPCs (`create_restaurant_invitation`, `revoke_restaurant_invitation`, `replace_restaurant_invitation`, `accept_restaurant_invitation`, `get_restaurant_team`, `list_restaurant_invitations`, `update_restaurant_member_role`, `revoke_restaurant_member`).
+
+</details>
+
+<details>
+<summary><b>Migration 004 — Owner Dashboard, Settings Versioning &amp; Restaurant Write Closure</b></summary>
+
+<br/>
+
+- **Decoupled Optimistic Concurrency:** Adds `public.restaurants.settings_version integer NOT NULL DEFAULT 1 CHECK (settings_version >= 1)` — completely independent of `restaurants.updated_at` row-lock touches from staff/onboarding transactions.
+- **Audit Constraint:** Extends `restaurant_staff_audit_logs_action_check` with `'restaurant_settings_updated'`.
+- **Closes Direct Restaurant Mutations:** Revokes table-level AND all 14 Migration 001 column-level `UPDATE` privileges on `public.restaurants`, and drops `restaurants_update_owner` policy — leaving **exact 4 active RLS policies** schema-wide (`SELECT` on `restaurants`, `restaurant_members`, `profiles`, plus `UPDATE` on `profiles` self).
+- **2 Hardened `SECURITY DEFINER` RPCs (31 functions total schema-wide):**
+  - `public.get_restaurant_dashboard_summary(uuid)` — Owner &amp; Manager summary with exact team counts, unexpired pending count, and privacy-minimized audit entries.
+  - `public.update_restaurant_settings(uuid, integer, ...)` — Owner-only post-lock verified update validating `pg_catalog.pg_timezone_names`, 12 ISO 4217 currencies, atomic `settings_version` check &amp; increment (`SETTINGS_VERSION_CONFLICT`), and audit logging.
+
+</details>
+
+---
+
+## ✦ Planned Operational Roadmap (`005`–`007`)
+
+| Migration | Target Phase | Planned Tables &amp; Composite Keys |
+| :---: | :---: | --- |
+| `005` | **Phase 4–5** | `public.tables`, `public.menu_categories`, `public.menu_items` with composite FKs `(restaurant_id, category_id)` + RLS |
+| `006` | **Phase 6–8** | `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `orders`, `order_items`, `order_status_history`, `service_requests` |
+| `007` | **Phase 11–12** | `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) |
+
+---
+
+<div align="center">
+
+<sub>Built with warm stone, walnut, brass &amp; terracotta — **SmartServe** · Hospitality, engineered.</sub>
+
+</div>

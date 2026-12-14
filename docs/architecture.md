@@ -1,152 +1,146 @@
-# SmartServe — System Architecture
+<div align="center">
 
-This document describes SmartServe's multi-restaurant architecture built on **React + Vite**, **Node.js + Express + Socket.IO**, and **Supabase PostgreSQL + Supabase Auth**.
+<img src="assets/brand-cloche.webp" alt="SmartServe terracotta cloche emblem" width="110" />
+
+# ✦ System Architecture
+
+### *Multi-tenant hospitality SaaS across React, Express, Socket.IO &amp; PostgreSQL 17.*
+
+[🏠 Home](../README.md) · **Architecture** · [Database Schema](database-schema.md) · [API Docs](api-documentation.md) · [Security](security.md) · [Creative Assets](creative-assets.md) · [Blender 3D](../design/blender/phase-3/README.md) · [DB Tests](../supabase/tests/README.md)
+
+<br/>
+
+![Phase](https://img.shields.io/badge/PHASE_3-ACCEPTED-C85A32?style=for-the-badge&labelColor=1A1714)
+![Stack](https://img.shields.io/badge/REACT_18_+_EXPRESS-ESM-D4A86A?style=for-the-badge&labelColor=1A1714)
+![Data](https://img.shields.io/badge/SUPABASE-POSTGRESQL_17_+_RLS-5A3D2B?style=for-the-badge&labelColor=1A1714)
+
+</div>
 
 ---
 
-## 1. High-Level System Overview
+## ✦ High-Level Request & Trust Flow
 
-```text
-                        ┌──────────────────────────────────────────────┐
-                        │           SmartServe Web Frontend            │
-                        │        (React + Vite + Tailwind CSS)         │
-                        │                                              │
-                        │  • Direct Supabase Auth (@supabase/supabase-js)
-                        │  • Axios (Bearer JWT + X-Restaurant-Id)      │
-                        └─────────┬───────────────┬──────────────┬─────┘
-                                  │               │              │
-                     Supabase Auth│   REST (Axios)│   Socket.IO  │
-                   (Publishable)  │  (Bearer JWT) │  (Bearer JWT)│
-                                  ▼               ▼              ▼
-                        ┌─────────────────┐  ┌─────────────────────────────┐
-                        │  Supabase Auth  │  │  SmartServe Express Backend │
-                        │  (auth.users)   │◄─┤  requireAuth                │
-                        └────────┬────────┘  │  → requireActiveProfile     │
-                                 │           │  → requireRestaurantRole    │
-                                 │           │  → User-Scoped Supabase     │
-                                 │           │    Client (RLS enforced)    │
-                                 │           └──────────────┬──────────────┘
-                                 │                          │ PostgREST + JWT
-                                 ▼                          ▼
-                        ┌──────────────────────────────────────────────────┐
-                        │               Supabase PostgreSQL                │
-                        │  public.restaurants · public.profiles            │
-                        │  public.restaurant_members (+ RLS & Triggers)    │
-                        └──────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    U["SmartServe Web App<br/>React 18 · Vite 6 · Data Router · Tailwind"] -- "PKCE Auth<br/>Publishable Key" --> A[("Supabase Auth<br/>auth.users")]
+    U -- "REST (Axios)<br/>Bearer JWT + X-Restaurant-Id" --> B["Express Backend<br/>requireAuth -> requireActiveProfile -> requireRestaurantRole"]
+    U -. "Socket.IO Handshake<br/>Bearer JWT + restaurantId" .-> S["Socket.IO Gateway<br/>Tenant & Role Rooms"]
+    B -- "Per-Request User Client<br/>Publishable Key + Caller JWT" --> P[("PostgreSQL 17<br/>11 Tables · 31 Functions · 4 RLS Policies")]
+    S -. "Auth Check" .-> P
+    A -. "auth.uid()" .-> P
 ```
 
+> **Zero Secret-Key Bypass:** Express forwards each caller's verified JWT inside a stateless per-request Supabase client. Every tenant table query and `SECURITY DEFINER` RPC runs inside PostgreSQL as `auth.uid()`.
+
 ---
 
-## 2. Monorepo Separation of Concerns
+## ✦ Monorepo Separation of Concerns
 
-### Database (`supabase/`)
-- `migrations/20261209095000_init_core_schema.sql` — One-time forward PostgreSQL migration creating core tables, triggers, hardened `SECURITY DEFINER` helpers/RPCs, explicit privileges, RLS policies, and pre-commit assertions.
-- `verification/001_post_migration_audit.sql` — Standalone read-only audit queries verifying exact function signatures (`to_regprocedure()`), `postgres` ownership, empty `search_path`, `PUBLIC` ACL absence (`aclexplode()`), and RLS enablement.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-### Backend (`backend/src/`)
+### ⚙️ Backend (`backend/src/`)
 | Directory | Responsibility |
 | --- | --- |
-| `config/` | Environment parsing (`env.js`), stateless Supabase client factory & health probe (`supabase.js`), and CORS policy (`cors.js`). |
-| `middleware/` | Layered auth/tenant middleware (`requireAuth.js`, `requireActiveProfile.js`, `requireRestaurantRole.js`), request logger, 404 handler, and centralized PostgreSQL/Supabase error handler (`errorHandler.js`). |
-| `routes/` | Express routers mounting feature endpoints (`/api/health`). |
-| `controllers/` | Thin HTTP adapters calling services and formatting responses. |
-| `services/` | Domain logic and health snapshot aggregation. |
-| `sockets/` | Socket.IO gateway with JWT + active profile + active membership handshake verification and tenant room isolation. |
-| `utils/` | Shared primitives (`AppError`, `asyncHandler`, `apiResponse`). |
+| `config/` | Env parsing (`env.js`), stateless Supabase client factory &amp; health probe (`supabase.js`), CORS policy (`cors.js`). |
+| `middleware/` | `requireAuth`, `requireActiveProfile`, `requireRestaurantRole`, rate limiters, request logger, and `errorHandler.js`. |
+| `routes/` | Express routers (`/api/health`, `/api/me`, `/api/restaurants/...`, `/api/invitations/...`). |
+| `controllers/` | Thin HTTP adapters calling services and formatting standard envelopes. |
+| `services/` | Domain logic (`me`, `onboarding`, `workspace`, `staff`, `dashboard`, `health`). |
+| `sockets/` | Socket.IO gateway with handshake JWT + active profile + tenant room verification. |
+| `utils/` | `AppError`, `asyncHandler`, `apiResponse`. |
 
-### Frontend (`frontend/src/`)
+</td>
+<td width="50%" valign="top">
+
+### 🎨 Frontend (`frontend/src/`)
 | Directory | Responsibility |
 | --- | --- |
-| `services/` | `supabaseClient.js` (publishable key only), `apiClient.js` (Axios Bearer JWT + synchronous `X-Restaurant-Id` interceptor), and `healthService.js`. |
-| `context/` | `AppContext.jsx` managing live health telemetry and synchronous `activeRestaurantIdRef` registration with `apiClient.js` (zero circular imports, zero stale tenant headers). |
-| `layouts/`, `pages/`, `components/`, `hooks/`, `utils/`, `assets/` | Reusable UI shell, landing sections, and formatting utilities. |
+| `services/` | `supabaseClient.js` (publishable key), `apiClient.js` (initiation-bound Bearer JWT + `X-Restaurant-Id`), `tenantApiClient.js` (scoped `AbortController`), feature services. |
+| `context/` | `AuthContext.jsx` (identity + `sessionEpoch` tracking) and `AppContext.jsx` (verified workspace state + sync ref). |
+| `hooks/` | `useNavigationBlocker.js` (React Router v7 `useBlocker` unsaved-change protection). |
+| `layouts/` | `MainLayout.jsx`, `AuthLayout.jsx`, `WorkspaceLayout.jsx` (collapsible sidebar, switcher, sticky rail, breadcrumbs). |
+| `pages/` | Auth flows, onboarding wizard, workspaces directory, owner/manager dashboard, team &amp; invitations, owner settings. |
+| `components/` | Route guards, `RouteChunkBoundary`, `ArchitecturalVisualFrame`, shared UI primitives. |
+
+</td>
+</tr>
+</table>
+
+### 🗄️ Database (`supabase/`)
+- **`migrations/`** — Four applied, immutable, SHA-256 pinned PostgreSQL migrations (`20261209095000` through `20261214100000`) hosted on project `amwjxkvvnraoynzkyfta` (PostgreSQL `17.12`).
+- **`verification/`** — Read-only catalog audit suites (`001`–`004_post_migration_audit.sql`; `87/87 PASS` on current schema).
+- **`tests/`** — Transactional RLS security suites + multi-connection concurrency runners (`READ COMMITTED`, `REPEATABLE READ`, `SERIALIZABLE`).
 
 ---
 
-## 3. Authentication, User-Scoped Clients & Middleware Separation
+## ✦ Core Architectural Mechanics
 
-1. **Direct Supabase Auth in React:** The frontend authenticates directly against Supabase Auth using `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (never a secret key).
-2. **Stateless Backend Clients (`backend/src/config/supabase.js`):**
-   - Every backend client configures `{ persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }` so auth state can never leak between requests.
-   - `supabasePublic` is used strictly for stateless `auth.getUser(token)` verification.
-   - `createUserScopedClient(token)` allocates a fresh client per authenticated request with `Authorization: Bearer <token>` and `SUPABASE_PUBLISHABLE_KEY`, ensuring PostgreSQL RLS runs as the verified caller (`auth.uid()`).
-   - **No `SUPABASE_SECRET_KEY` is used in Migration 001**; future privileged server workflows (such as staff admin provisioning or Express-gated guest QR ordering) will isolate secret-key usage to explicitly audited server paths.
-3. **Three-Layer Middleware Pipeline:**
-   - `requireAuth` — Validates Bearer JWT and attaches `req.authUser` + `req.supabase`. **Does not require `public.profiles`** so newly signed-up users can complete onboarding (`POST /api/onboarding/restaurant` → `onboard_restaurant_owner()`).
-   - `requireActiveProfile` — Verifies an active `public.profiles` row via `req.supabase` (under RLS) for ordinary protected routes.
-   - `requireRestaurantRole(allowedRoles)` — Validates `X-Restaurant-Id` UUID, verifies an active `public.restaurant_members` row via `req.supabase` (under RLS), and enforces role permissions (`owner`, `manager`, `kitchen`, `waiter`).
+### 1 · Stateless Authentication & Layered Middleware
+1. **Direct Supabase Auth (PKCE) in React:** Browser authenticates directly via `VITE_SUPABASE_URL` + `VITE_SUPABASE_PUBLISHABLE_KEY` (`flowType: 'pkce'`, `detectSessionInUrl: false`).
+2. **Stateless Backend Client Factory (`backend/src/config/supabase.js`):** Every client disables `persistSession`, `autoRefreshToken`, and `detectSessionInUrl`. `createUserScopedClient(token)` attaches the caller's Bearer JWT + `SUPABASE_PUBLISHABLE_KEY` so PostgreSQL evaluates RLS as `auth.uid()`. No `SUPABASE_SECRET_KEY` is required.
+3. **Three-Layer Pipeline:**
+   - `requireAuth` → validates JWT and binds `req.authUser` + `req.supabase` *(intentionally omits profile requirement for `/api/restaurants/onboard` &amp; `/api/invitations/accept`)*.
+   - `requireActiveProfile` → confirms active `public.profiles` row under RLS.
+   - `requireRestaurantRole(roles)` → validates `X-Restaurant-Id` UUID, checks active `restaurant_members`, enforces role + active venue.
 
----
+### 2 · Multi-Restaurant Workspace Shell & Session Binding
+- **Routes:** `/workspaces` directory → `/app/:restaurantId` → `/app/:restaurantId/overview` (role-aware dashboard), `/team` (`owner`/`manager`), `/settings` (`owner` only).
+- **Session-Bound Tenant Isolation (`AuthContext` + `apiClient` + `tenantApiClient`):**
+  - Both cross-account transitions (`User A → User B`) and same-account session replacements (`S1 → S2`) increment `sessionEpoch`, abort in-flight requests, clear verified workspace state, scrub tenant headers, and fire `registerWorkspaceSocketCleanup()` callbacks — while same-session `TOKEN_REFRESHED` events preserve workspace state.
+  - Axios `apiClient` wraps all call signatures via `Proxy` to synchronously capture `{ userId, sessionId, restaurantId }` at initiation time and verifies JWT `sub` and `session_id` before sending headers.
 
-## 4. Multi-Tenant Isolation & Real-Time Operations
-
-- **PostgreSQL Tenant & Privilege Defense-in-Depth:**
-  - Every tenant table enforces RLS (`ENABLE ROW LEVEL SECURITY`) plus explicit `REVOKE ALL` / least-privilege column `GRANT`s (`anon` has zero access).
-  - Multi-restaurant membership (`public.restaurant_members`) allows a user to hold distinct roles across multiple restaurants while isolating every query by `restaurant_id`.
-- **Socket.IO Coexistence (`backend/src/sockets/index.js`):**
-  - Socket.IO remains inside Express (keeping real-time operations off Supabase Realtime free-tier quotas).
-  - Every staff socket handshake validates the Supabase Bearer JWT, active profile, and active membership in the requested `restaurantId` before joining `restaurant:{id}`, `:kitchen`, or `:waiter` rooms.
-- **Guest QR Security (Phases 3–4):**
-  - Guest ordering remains gated through Express with server-side `qr_code_token` and `session_token` validation, server-side pricing from `public.menu_items`, and rate limiting — with zero broad anonymous database write policies.
+### 3 · Owner Dashboard, Settings & Optimistic Concurrency
+- **Genuine DB Metrics (`WorkspaceOverviewPage.jsx`):** Powered by `GET /api/restaurants/dashboard` (`get_restaurant_dashboard_summary(uuid)`). Evaluates operational readiness strictly from verified implemented capabilities without penalizing unreleased Phase 4+ modules, and fails closed (`502 INVALID_DATABASE_RESPONSE` / explicit unavailable state) on malformed payloads.
+- **Settings Reconciliation (`RestaurantSettingsPage.jsx`):**
+  - Strictly separates `draftBaseVersion` from `conflictState.latestVersion` and `recordOutdated`.
+  - Disables normal **Save changes** and blocks `Enter`-key submission while a `409 SETTINGS_VERSION_CONFLICT` remains unresolved; renders a human-readable field diff table (`Your draft` vs `Latest server (vN)`).
+  - App-wide navigation guard (`useNavigationBlocker.js` via `createBrowserRouter` + `useBlocker`) protects dirty drafts across Sidebar, Breadcrumbs, `WorkspaceSwitcher`, Browser Back/Forward, and `beforeunload` — while automatically allowing security logouts, session replacements, and revocations.
 
 ---
 
-## 5. HTTP Request, Health & Error Lifecycle
+## ✦ Performance & Phase History
 
-1. Requests pass through `cors(corsOptions)` → JSON/URL-encoded parsers → `requestLogger` → matched route middleware.
-2. `GET /api/health` performs a publishable-key reachability check against `${SUPABASE_URL}/auth/v1/health`, clearly separating API reachability (`apiStatus`) from PostgreSQL schema readiness (`schemaReady: null`, `schemaStatus: 'not_checked'`).
-3. `errorHandler.js` normalizes Express `AppError` instances, deterministic PostgreSQL SQLSTATE codes (`23505`, `23503`, `23502`, `23514`, `22023`, `22P02`, `42501`, `40P01`, `40001`, `PGRST116`), cataloged `P0001` `HINT` domain codes, and a safe generic `400 DATABASE_RULE_VIOLATION` fallback without leaking raw SQL or secrets.
+<details>
+<summary><b>Bundle Code-Splitting &amp; Verified Build Footprint (Phase 3.2)</b></summary>
 
----
+<br/>
 
-## 6. Verification & Deferred Security Boundaries (End of Phase 1)
+- **Route Splitting (`App.jsx` + `vite.config.js`):** `React.lazy()` + `<Suspense fallback={<RouteLoadingFallback />}>` + `RouteChunkBoundary` across workspace, team, settings, onboarding, invite, and auth routes, plus deterministic vendor chunking (`vendor-react`, `vendor-router`, `vendor-supabase`, `vendor-http`).
+- **Measured Footprint:**
+  - Eliminated Vite's `> 500 kB` chunk warning completely (`app` entry reduced from `749.40 kB` to `103.71 kB` / `30.39 kB` gzip).
+  - Initial `/` JS across 5 chunks: `635.05 kB` minified (`191.87 kB` gzip) including React Router v7 Data Router (`vendor-router`: `95.89 kB` / `32.37 kB` gz); `36.06 kB` (`7.23 kB` gz) CSS; `0` images loaded on `/`.
+  - Phase 3 Blender WebP assets: `133,220` B (`130.1 KiB`) across 4 files; Phase 2.4 WebP illustrations: `43,972` B (`42.9 KiB`) across 3 files.
 
-- **Hosted Database Verified:** Applied `20261209095000_init_core_schema.sql` to linked project `amwjxkvvnraoynzkyfta` (PostgreSQL `17.12`); read-only 10-query audit (`supabase/verification/001_post_migration_audit.sql`) confirmed 0 FAIL rows across 15 functions, 8 triggers, 7 RLS policies, 31 column grants, 8 constraints, and 2 partial indexes.
-- **Real Local Integration Verified:** Isolated local PostgreSQL 17 + GoTrue + PostgREST suites (`supabase/tests/`, `backend/tests/integration/`, `frontend/tests/integration/`) verified real JWT sessions, refresh rotation, full `requireAuth → requireActiveProfile → requireRestaurantRole → PostgreSQL RLS` chain, inactive-restaurant gating, multi-isolation concurrency (`READ COMMITTED`, `REPEATABLE READ`, `SERIALIZABLE`), transactional rollback, Socket.IO handshake room isolation, and Axios Bearer/tenant header switching & cross-origin stripping.
-- **Mocked Unit Suites:** Offline regression suites (`backend/tests/*.test.js`, `frontend/tests/*.test.js`) verify middleware edge cases, error sanitization, CORS, health states, and UI SSR rendering without requiring Docker or network access.
-- **Deferred Security Requirements:**
-  1. Database-layer onboarding abuse/quota controls inside `onboard_restaurant_owner()` (Phase 2.2, via new forward migration).
-  2. Atomic staff invitation acceptance RPC (`accept_restaurant_invitation()`) for provisioning `public.profiles` without creating a restaurant (Phase 2.3, via new forward migration).
-  3. Socket.IO post-handshake token expiry, logout, membership revocation, profile deactivation, and role reconciliation (mandatory before private operational events in Phases 8–10; see `docs/security.md`).
-  4. Express-gated guest QR tokens, session tokens, server-side pricing, and rate limiting (Phases 6–7).
+</details>
 
+<details>
+<summary><b>Health &amp; Error Normalization Pipeline</b></summary>
 
----
+<br/>
 
-## Phase 2.3 — Multi-Restaurant Workspace Shell Architecture
+1. Requests flow through `cors(corsOptions)` → JSON/URL-encoded parsers → `requestLogger` → matched route middleware.
+2. `GET /api/health` probes `${SUPABASE_URL}/auth/v1/health` with `SUPABASE_PUBLISHABLE_KEY`, distinguishing `apiStatus` reachability from schema readiness (`schemaReady: null`, `schemaStatus: 'not_checked'`).
+3. `errorHandler.js` deterministically maps PostgreSQL SQLSTATE codes (`23505`, `23503`, `23502`, `23514`, `22023`, `22P02`, `42501`, `40P01`, `40001`, `PGRST116`) and cataloged `P0001` hints (`SETTINGS_VERSION_CONFLICT`, `LAST_ACTIVE_OWNER_REQUIRED`, etc.) with a safe generic fallback (`400 DATABASE_RULE_VIOLATION`).
 
-- **Canonical Frontend Routes:**
-  - `/workspaces` (`WorkspacesPage`): Account-scoped workspace directory sourced from `GET /api/me` with active/inactive distinction, verified last-workspace resume, search/filtering, and onboarding entry points.
-  - `/app/:restaurantId` → redirects to `/app/:restaurantId/overview`.
-  - `/app/:restaurantId/overview` (`WorkspaceLayout` + `WorkspaceOverviewPage`): Permanent reusable protected application shell featuring a desktop collapsible sidebar, accessible keyboard-navigable `WorkspaceSwitcher`, role-aware grouped navigation (`owner`/`manager`, `kitchen`, `waiter`) with upcoming Phase 2.4–5 modules clearly labeled unavailable, and a responsive mobile/tablet slide-over drawer.
-- **Reusable Tenant API Layer:** `frontend/src/services/tenantApiClient.js` (`createTenantApiClient`, `fetchCurrentRestaurantWorkspace`) works alongside `AppContext` (`verifyAndSelectWorkspace`, `clearWorkspace`, `workspaceGen`, `AbortController`, `registerWorkspaceSocketCleanup`) to guarantee zero cross-restaurant data flashing or stale response overwrites across future modules.
+</details>
 
----
+<details>
+<summary><b>Deferred Roadmap Boundaries (Phase 4+)</b></summary>
 
-## Phase 2.3.1 & Phase 2.4 — Session-Bound Isolation & Staff Management
+<br/>
 
-- **Session-Bound Workspace Isolation (Phase 2.3.1, commit `9d1ba56ebf31828d14cc5f80125cdff10b25543a`):**
-  - `AuthContext` tracks both identity (`userId`) and session binding (`sessionId`, `sessionEpoch`), clearing verified workspace context, canceling in-flight requests, and running socket cleanup callbacks on both cross-account transitions (`User A -> User B`) and same-account session replacements (`S1 -> S2`), while preserving valid workspace state across same-session `TOKEN_REFRESHED` events.
-  - `apiClient.js` wraps every Axios invocation path (including direct `apiClient(config)` calls via `Proxy`) to synchronously bind requests at initiation time to `{ userId, sessionId, restaurantId }`, validate JWT `sub` and `session_id` on both fetched and explicit `Authorization` headers, and prevent signed-out requests from acquiring a later user's session.
-  - `tenantApiClient.js` composes caller and workspace `AbortSignal`s with deterministic listener cleanup and masks both stale resolved responses and stale rejections as `WORKSPACE_CHANGED`.
-- **Staff Identity, Invitations & Permissions (Phase 2.4):**
-  - **Team Management Shell Route:** `/app/:restaurantId/team` (`TeamPage`, visible and accessible only to `owner` and `manager`) provides team member listing, role updates, membership revocation, invitation creation (`InviteStaffModal`), pending invitation revocation, and expired invitation replacement.
-  - **Invitation Acceptance Route:** `/invite#token=...` (canonical URL-fragment transport, keeping raw tokens out of HTTP server/proxy logs and `Referer` headers) and `/invite` (`AcceptInvitePage`, with backward-compatible scrubbing for legacy `/invite/:token` links) move the token transiently into tab-scoped `sessionStorage`, scrub the address bar to `/invite`, bind acceptance and `/api/me` membership confirmation to `{ userId, sessionId, sessionEpoch, opGen, AbortController }`, preserve the token across sign-in/sign-up/email-verification redirects (`AuthCallbackPage` and `RegisterPage`), and submit acceptance via `POST /api/invitations/accept` (`public.accept_restaurant_invitation(text)`).
-  - **Database-Authoritative Enforcement:** Migration 003 (`supabase/migrations/20261213120000_staff_invitations_and_permissions.sql`) closes direct `authenticated` mutations on `public.restaurant_members` and routes all team listing, invitation lifecycle, role updates, and revocations through hardened `SECURITY DEFINER` RPCs executed via each caller's user-scoped Supabase JWT client.
-  - **Socket.IO Security Boundary Preserved:** Handshake-only Socket.IO auth has not been expanded to carry private staff or operational events; continuous post-handshake membership, role, and session revalidation remains mandatory before Phase 4 private real-time events.
-  - **Editorial Visual Assets:** Lightweight local WebP hospitality illustrations (`frontend/src/assets/illustrations/*.webp`, `43.97 kB` total, zero external runtime URLs or 3D engine overhead) are documented in `docs/creative-assets.md`.
+1. **Menu Management, Tables &amp; Signed QR (Phases 4–5):** Composite-FK `menu_categories`, `menu_items`, `tables`, and QR tokens.
+2. **Express-Gated Guest QR Ordering (Phases 6–7):** Server-side `qr_code_token`, `session_token`, canonical pricing from `menu_items`, and per-IP/session rate limiting — zero anonymous DB writes.
+3. **Socket.IO Continuous Revalidation (Mandatory Before Phases 8–10):** Post-handshake eviction/reconciliation on JWT expiration, logout, membership revocation, profile deactivation, role changes, and workspace switches (see [`docs/security.md`](security.md)).
+
+</details>
 
 ---
 
-## Phase 3 — Owner Dashboard, Restaurant Settings & Frontend Performance
+<div align="center">
 
-- **Owner & Role-Aware Dashboard (`/app/:restaurantId/overview`):**
-  - `WorkspaceOverviewPage.jsx` consumes `GET /api/restaurants/dashboard` (backed by Migration 004 `get_restaurant_dashboard_summary(uuid)`) for `owner` and `manager` roles: displaying verified active team counts by role, exact untruncated unexpired pending invitation count, profile completeness, operational readiness checklist (evaluated strictly on implemented capabilities, excluding unreleased Phase 4+ modules), business profile & operational preference summaries, quick actions, and a privacy-minimized recent administrative activity feed.
-  - `manager` users see read-only operational preferences and zero owner-only Settings CTAs; `kitchen` and `waiter` users see restricted station readiness overviews and never invoke the administrative dashboard API.
-- **Owner-Only Restaurant Administration (`/app/:restaurantId/settings`):**
-  - `RestaurantSettingsPage.jsx` provides tabbed **Business Profile & Address** and **Operational Preferences** management (`currency`, IANA `timezone`, `taxRatePercent`), dirty-state detection, `beforeunload` + in-app confirmation unsaved-change protection, `409 SETTINGS_VERSION_CONFLICT` draft-preserving reconciliation, and strict tenant/session isolation (`restaurantId`, `sessionEpoch`, `AbortController`).
-  - Sidebar navigation (`workspaceUtils.js`) exposes `Settings` exclusively to `owner`; `WorkspaceLayout.jsx` adds a top-bar breadcrumb (`Workspaces / {Restaurant} / {Section}`) and sticky desktop rail.
-- **Frontend Bundle & Code-Splitting Optimization (`App.jsx`, `vite.config.js`, `RouteChunkBoundary.jsx`):**
-  - Implemented `React.lazy()` + `<Suspense fallback={<RouteLoadingFallback />}>` + `RouteChunkBoundary` error recovery across all secondary/workspace routes (`WorkspaceLayout`, `WorkspaceOverviewPage`, `RestaurantSettingsPage`, `TeamPage`, `OnboardingPage`, `WorkspacesPage`, `AccountPage`, `AcceptInvitePage`, and auth screens), plus deterministic vendor splitting (`vendor-react`, `vendor-router`, `vendor-supabase`, `vendor-http`).
-  - **Measured Production Build Improvement:** Eliminated Vite's `> 500 kB` chunk warning completely; app entry chunk dropped from **`749.40 kB` (`208.51 kB` gzip)** to **`103.24 kB` (`30.20 kB` gzip)**, and initial JS transferred for `/` dropped by **`171.14 kB` (`34.90 kB` gzip)** (`578.26 kB` / `173.61 kB` gzip across entry + cached vendor chunks) even after adding all Phase 3 screens.
-- **Visual Assets Status:** All four Phase 3 hospitality 3D assets (`miniature-restaurant.webp`, `restaurant-administration.webp`, `operational-readiness.webp`, `smartserve-brand-object.webp` — `130.1 KiB` total) were modeled and Cycles-rendered in live **Blender 5.3.1** via `blender-mcp` (`.blend` masters stored in `design/blender/phase-3/`) and integrated into `ArchitecturalVisualFrame.jsx` and `RouteChunkBoundary.jsx` with explicit intrinsic dimensions (`CLS = 0`). Higgsfield CLI remains honestly documented as `BLOCKED` (`0` free credits) in `docs/creative-assets.md`.
+<sub>Built with warm stone, walnut, brass &amp; terracotta — **SmartServe** · Hospitality, engineered.</sub>
+
+</div>

@@ -1,22 +1,35 @@
-# SmartServe — API Documentation
+<div align="center">
 
-This document defines the REST API conventions, Phase 1 / Migration 001 implemented endpoints, PostgreSQL/Supabase error mappings, and planned API & Socket.IO contracts for upcoming phases.
+<img src="assets/brand-cloche.webp" alt="SmartServe terracotta cloche emblem" width="110" />
+
+# ✦ API Documentation
+
+### *REST endpoints, tenant headers, PostgreSQL error normalization &amp; Socket.IO contracts.*
+
+[🏠 Home](../README.md) · [Architecture](architecture.md) · [Database Schema](database-schema.md) · **API Docs** · [Security](security.md) · [Creative Assets](creative-assets.md) · [Blender 3D](../design/blender/phase-3/README.md) · [DB Tests](../supabase/tests/README.md)
+
+<br/>
+
+![Base](https://img.shields.io/badge/BASE-/api-C85A32?style=for-the-badge&labelColor=1A1714)
+![Auth](https://img.shields.io/badge/AUTH-BEARER_JWT_+_RLS-D4A86A?style=for-the-badge&labelColor=1A1714)
+![Tenant](https://img.shields.io/badge/HEADER-X--RESTAURANT--ID-5A3D2B?style=for-the-badge&labelColor=1A1714)
+
+</div>
 
 ---
 
-## 1. Base URL & Headers
+## ✦ Transport Conventions & Envelopes
 
 - **Local Development Base URL:** `http://localhost:5000/api`
-- **Content-Type:** `application/json`
-- **Authentication Header (Protected Routes):** `Authorization: Bearer <supabase_access_token>`
-- **Tenant Header (Restaurant-Scoped Routes):** `X-Restaurant-Id: <restaurant_uuid>` *(verified server-side against `public.restaurant_members` under RLS; omitted when no restaurant is selected)*
+- **Authentication Header:** `Authorization: Bearer <supabase_access_token>`
+- **Tenant Header:** `X-Restaurant-Id: <restaurant_uuid>` *(verified via `public.restaurant_members` under RLS; omitted when no restaurant is selected)*
+- **Inactive Restaurant Guard:** `requireRestaurantRole` returns `403 RESTAURANT_INACTIVE` if `restaurants.is_active = false` unless the route opts in (`{ allowInactiveRestaurant: true }`).
 
----
+<table>
+<tr>
+<td width="50%" valign="top">
 
-## 2. Standard Response Envelopes
-
-### Success Response
-
+### ✅ Success Envelope
 ```json
 {
   "success": true,
@@ -25,55 +38,57 @@ This document defines the REST API conventions, Phase 1 / Migration 001 implemen
 }
 ```
 
-### Error Response
+</td>
+<td width="50%" valign="top">
 
+### 🚫 Error Envelope
 ```json
 {
   "success": false,
   "error": {
     "code": "MACHINE_READABLE_ERROR_CODE",
-    "message": "Clear, sanitized description of what failed"
+    "message": "Sanitized description"
   }
 }
 ```
+<sub>Raw SQL, tokens, and secrets are never exposed; stack traces render only in <code>development</code>.</sub>
 
-> Raw SQL, database internals, tokens, and secrets are never exposed in error payloads. Stack traces appear only in `development`. On restaurant-scoped operational routes, `requireRestaurantRole` also returns `403 RESTAURANT_INACTIVE` if `restaurants.is_active = false` (owner recovery/reactivation routes opt in with `{ allowInactiveRestaurant: true }`).
+</td>
+</tr>
+</table>
 
 ---
 
-## 3. PostgreSQL / Supabase Error Mappings (`errorHandler.js`)
+## ✦ Implemented Endpoints (Phases 1–3)
 
-| Source Code / Hint | HTTP Status | API Error Code |
+| Method &amp; Path | Auth / Role Scope | RPC / Purpose |
 | --- | --- | --- |
-| `23505` | `409` | `DUPLICATE_RESOURCE` |
-| `23503` | `400` | `FOREIGN_KEY_VIOLATION` |
-| `23502`, `23514`, `22023` | `400` | `VALIDATION_ERROR` |
-| `22P02` | `400` | `INVALID_IDENTIFIER` |
-| `42501` | `403` | `FORBIDDEN` |
-| `40P01`, `40001` | `409` | `CONCURRENT_MODIFICATION` |
-| `PGRST116` | `404` | `RESOURCE_NOT_FOUND` |
-| `P0001` (`HINT: LAST_ACTIVE_OWNER_REQUIRED`) | `409` | `LAST_ACTIVE_OWNER_REQUIRED` |
-| `P0001` (`HINT: ACTIVE_MEMBERSHIPS_EXIST`) | `409` | `ACTIVE_MEMBERSHIPS_EXIST` |
-| `P0001` (`HINT: TARGET_PROFILE_INACTIVE`) | `409` | `TARGET_PROFILE_INACTIVE` |
-| `P0001` (`HINT: ACTIVE_OWNER_REQUIRED`) | `409` | `ACTIVE_OWNER_REQUIRED` |
-| `P0001` (`HINT: RESTAURANT_NOT_FOUND`) | `404` | `RESTAURANT_NOT_FOUND` |
-| `P0001` (`HINT: ACTIVE_MEMBERSHIP_NOT_FOUND`) | `404` | `ACTIVE_MEMBERSHIP_NOT_FOUND` |
-| `P0001` (`HINT: SETTINGS_VERSION_CONFLICT`) | `409` | `SETTINGS_VERSION_CONFLICT` |
-| `22023` (`HINT: UNSUPPORTED_CURRENCY` / `INVALID_TIMEZONE` / `INVALID_TAX_RATE` / `INVALID_RESTAURANT_NAME` / `INVALID_CONTACT_EMAIL` / `INVALID_CONTACT_PHONE` / `INVALID_ADDRESS`) | `400` | `VALIDATION_ERROR` |
-| `P0001` (unrecognized hint) | `400` | `DATABASE_RULE_VIOLATION` |
+| `GET /api/health` | Public | API reachability + Supabase HTTP probe (`schemaReady: null`) |
+| `GET /api/me` | `requireAuth` *(profile optional)* | Auth status, `accountStatus`, `profile`, `memberships` |
+| `POST /api/restaurants/onboard` | `requireAuth` + burst limiter | Atomic `onboard_restaurant_owner` provisioning (`Idempotency-Key`) |
+| `GET /api/restaurants/onboard/:requestId/status` | `requireAuth` | Read-only idempotency lookup |
+| `GET /api/restaurants/current` | `owner`, `manager`, `kitchen`, `waiter` | Verified workspace metadata &amp; active role under RLS |
+| `GET /api/restaurants/dashboard` | `owner`, `manager` (`403` otherwise) | `get_restaurant_dashboard_summary` + readiness metrics |
+| `PATCH /api/restaurants/settings` | `owner` only (`403` otherwise) | Strict 12-field + `settingsVersion` `update_restaurant_settings` RPC |
+| `GET /api/restaurants/team` | `owner`, `manager` | `get_restaurant_team` (non-PII operational list) |
+| `PATCH /api/restaurants/team/:membershipId/role` | `owner` (`mgr`/`kit`/`wtr`), `manager` (`kit`/`wtr`) | `update_restaurant_member_role` |
+| `POST /api/restaurants/team/:membershipId/revoke` | `owner` (`mgr`/`kit`/`wtr`), `manager` (`kit`/`wtr`) | `revoke_restaurant_member` |
+| `GET /api/restaurants/invitations` | `owner`, `manager` | `list_restaurant_invitations` (never exposes token or hash) |
+| `POST /api/restaurants/invitations` | `owner` (`mgr`/`kit`/`wtr`), `manager` (`kit`/`wtr`) | `create_restaurant_invitation` (returns one-time raw `token`) |
+| `POST /api/restaurants/invitations/:id/revoke` | `owner` (any), `manager` (`kit`/`wtr`) | `revoke_restaurant_invitation` |
+| `POST /api/restaurants/invitations/:id/replace` | `owner` (any), `manager` (`kit`/`wtr`) | `replace_restaurant_invitation` (one-time `token`) |
+| `POST /api/invitations/accept` | `requireAuth` *(profile optional)* | `accept_restaurant_invitation` (supports profile-less confirmed recipients) |
 
 ---
 
-## 4. Implemented Endpoints
+## ✦ Endpoint Deep-Dives
 
-### Health Check
+<details open>
+<summary><b>System Health — <code>GET /api/health</code></b></summary>
 
-Verifies Express API reachability, Socket.IO status, and Supabase API availability using only `SUPABASE_PUBLISHABLE_KEY` (never a secret key). Explicitly reports `schemaReady: null` (`schemaStatus: "not_checked"`) because unprivileged health probes do not inspect protected PostgreSQL tables.
+<br/>
 
-- **Endpoint:** `GET /api/health`
-- **Authentication:** Public
-
-#### Example Response (`200 OK`)
+Probes `${SUPABASE_URL}/auth/v1/health` using only `SUPABASE_PUBLISHABLE_KEY`. Intentionally reports `schemaReady: null` (`schemaStatus: "not_checked"`) because unprivileged probes never inspect protected tables.
 
 ```json
 {
@@ -83,13 +98,6 @@ Verifies Express API reachability, Socket.IO status, and Supabase API availabili
     "service": "SmartServe API",
     "version": "0.1.0",
     "status": "ok",
-    "environment": "development",
-    "timestamp": "2026-12-09T09:15:00.000Z",
-    "uptimeSeconds": 14,
-    "architecture": {
-      "multiTenantReady": true,
-      "tenantHeader": "X-Restaurant-Id"
-    },
     "database": {
       "provider": "supabase-postgresql",
       "configured": true,
@@ -99,150 +107,111 @@ Verifies Express API reachability, Socket.IO status, and Supabase API availabili
       "schemaStatus": "not_checked",
       "latencyMs": 38
     },
-    "realtime": {
-      "initialized": true,
-      "connectedClients": 0
-    }
+    "realtime": { "initialized": true, "connectedClients": 0 }
   }
 }
 ```
 
-#### `database.apiStatus` Values
-
-| Value | Meaning |
+| `database.apiStatus` | Meaning |
 | --- | --- |
-| `not_configured` | `SUPABASE_URL` or `SUPABASE_PUBLISHABLE_KEY` is not set (dev boots gracefully) |
-| `reachable` | Supabase Auth health endpoint returned HTTP `2xx` |
-| `auth_rejected` | Supabase returned HTTP `401`/`403` (invalid or rejected publishable key) |
-| `degraded` | Supabase returned another non-`2xx` HTTP status (e.g., `5xx` or paused project) |
-| `unreachable` | Network failure, DNS failure, or request timeout |
+| `not_configured` | `SUPABASE_URL` or `SUPABASE_PUBLISHABLE_KEY` unset (API boots gracefully) |
+| `reachable` | Supabase Auth health returned HTTP `2xx` |
+| `auth_rejected` | Supabase returned `401`/`403` (invalid publishable key) |
+| `degraded` | Non-`2xx` upstream status (`5xx` / paused project) |
+| `unreachable` | DNS, network, or timeout failure |
+
+</details>
+
+<details>
+<summary><b>Account &amp; Onboarding — <code>GET /api/me</code> &amp; <code>POST /api/restaurants/onboard</code></b></summary>
+
+<br/>
+
+- **`GET /api/me` (`requireAuth`):** Returns `{ authUser: { id, email, emailConfirmed }, accountStatus, profile, memberships }`, enabling onboarding eligibility detection even when `public.profiles` does not yet exist.
+- **`POST /api/restaurants/onboard` (`requireAuth` → `onboardingRateLimiter`):**
+  - Accepts optional `Idempotency-Key: <uuid>` header (must match `body.requestId` if both are present).
+  - Returns `201 Created` on fresh restaurant provisioning or `200 OK` (`idempotentReplay: true`) on authorized replay.
+  - Normalized errors: `400 VALIDATION_ERROR` / `INVALID_REQUEST_ID`, `403 UNCONFIRMED_EMAIL` / `ACCOUNT_SUSPENDED` / `PROFILE_DEACTIVATED` / `LIFETIME_CREATION_QUOTA_EXCEEDED` / `ONBOARDING_REPLAY_UNAUTHORIZED`, `409 DUPLICATE_SLUG` / `IDEMPOTENCY_KEY_CONFLICT` / `CONCURRENT_MODIFICATION`, `410 ONBOARDING_RESTAURANT_DELETED`, `429 ROLLING_CREATION_QUOTA_EXCEEDED` / `ONBOARDING_RATE_LIMITED` (`Retry-After`).
+
+</details>
+
+<details>
+<summary><b>Workspace Verification — <code>GET /api/restaurants/current</code></b></summary>
+
+<br/>
+
+- **Middleware:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner', 'manager', 'kitchen', 'waiter'])`
+- **Returns (`200 OK`):** `{ restaurant: { id, name, slug, currency, timezone, taxRatePercent, isActive, city, state, country }, membership: { id, restaurantId, role, isActive, createdAt }, operationalStatus: "active" }`.
+- **Errors:** `400 VALIDATION_ERROR` / `MISSING_RESTAURANT_ID`, `401 UNAUTHORIZED`, `403 PROFILE_DEACTIVATED` / `FORBIDDEN` / `RESTAURANT_ACCESS_DENIED` / `RESTAURANT_INACTIVE`.
+
+</details>
+
+<details>
+<summary><b>Staff Management &amp; Invitations (Phase 2.4)</b></summary>
+
+<br/>
+
+All staff endpoints run via `req.supabase` under PostgreSQL RLS with zero service-role usage. Raw invitation tokens are returned **once** on creation/replacement, are never logged, and are never returned by list endpoints.
+
+- **Acceptance (`POST /api/invitations/accept`):** Runs `requireAuth` only so confirmed invitees without an application profile can provision `public.profiles` atomically via `public.accept_restaurant_invitation(text)` (deriving `full_name` from `auth.users.raw_user_meta_data->>'full_name'`). Returns `201 Created` initially and `200 OK` (`idempotentReplay: true`) on safe recipient replay.
+- **Error coverage:** `400 VALIDATION_ERROR`/`INVITATION_INVALID`, `403 INVITATION_EMAIL_MISMATCH`/`INVITER_AUTHORITY_REVOKED`/`SELF_MODIFICATION_FORBIDDEN`/`INSUFFICIENT_ROLE`, `404 INVITATION_NOT_FOUND`/`MEMBERSHIP_NOT_FOUND`, `409 DUPLICATE_PENDING_INVITATION`/`ALREADY_RESTAURANT_MEMBER`/`INVITATION_ALREADY_ACCEPTED`, `410 INVITATION_EXPIRED`/`INVITATION_REVOKED`, `429 RESTAURANT_INVITATION_QUOTA_EXCEEDED`/`INVITER_INVITATION_QUOTA_EXCEEDED`.
+
+</details>
+
+<details>
+<summary><b>Owner Dashboard &amp; Settings — <code>GET /dashboard</code> &amp; <code>PATCH /settings</code> (Phase 3)</b></summary>
+
+<br/>
+
+- **`GET /api/restaurants/dashboard` (`owner`, `manager`):** Calls `get_restaurant_dashboard_summary(uuid)` and returns `{ actorRole, restaurant (incl. settingsVersion), metrics: { activeTeamCount, ownerCount, managerCount, kitchenCount, waiterCount, pendingInvitationsCount }, profileCompleteness, readiness, recentActivity }` (max 8 privacy-minimized audit entries). Fails closed (`502 INVALID_DATABASE_RESPONSE`) on malformed DB responses.
+- **`PATCH /api/restaurants/settings` (`owner` only):** Strict allow-list accepting `settingsVersion` + 12 editable fields (`name`, `description`, `contactEmail`, `contactPhone`, `address`, `currency`, IANA `timezone`, `taxRatePercent`). Rejects forbidden fields (`id`, `slug`, `isActive`, `role`, etc.) with `400`. Returns updated `{ restaurant }` (`settingsVersion + 1`) on `200 OK`, or `409 SETTINGS_VERSION_CONFLICT` on concurrent edits.
+
+</details>
 
 ---
 
-## 5. Implemented & Planned Endpoints
+## ✦ PostgreSQL Error Mapping (`errorHandler.js`)
 
-### `GET /api/me` *(Implemented — Phase 2.1)*
-- **Middleware:** `requireAuth` (does not require `public.profiles` so new accounts can inspect onboarding eligibility).
-- **Returns:** `{ authUser: { id, email, emailConfirmed }, accountStatus, profile, memberships }`.
+<details>
+<summary><b>Complete SQLSTATE &amp; P0001 HINT Translation Table</b></summary>
 
-### `POST /api/restaurants/onboard` *(Implemented — Phase 2.2)*
-- **Middleware:** `requireAuth` → `onboardingRateLimiter` (supplemental burst limiter) → `onboardRestaurantHandler` → `req.supabase.rpc('onboard_restaurant_owner', ...)`.
-- **Headers:** `Authorization: Bearer <jwt>`, optional `Idempotency-Key: <uuid>` (must match `body.requestId` if both are supplied).
-- **Success:** `201 Created` on fresh provisioning; `200 OK` on authorized idempotent replay (`idempotentReplay: true`).
-- **Normalized Errors:** `400 VALIDATION_ERROR` / `INVALID_REQUEST_ID`, `403 UNCONFIRMED_EMAIL` / `ACCOUNT_SUSPENDED` / `PROFILE_DEACTIVATED` / `LIFETIME_CREATION_QUOTA_EXCEEDED` / `ONBOARDING_REPLAY_UNAUTHORIZED`, `409 DUPLICATE_SLUG` / `IDEMPOTENCY_KEY_CONFLICT` / `CONCURRENT_MODIFICATION`, `410 ONBOARDING_RESTAURANT_DELETED`, `429 ROLLING_CREATION_QUOTA_EXCEEDED` / `ONBOARDING_RATE_LIMITED` (with `Retry-After` header), `503 SERVICE_UNAVAILABLE`.
+<br/>
 
-| Phase | Domain | Planned Routes / Middleware |
-| --- | --- | --- |
-| **Phase 2.3** | Invitations & Workspace Switching | `POST /api/memberships/leave` (`requireAuth` + `requireActiveProfile` → `leave_restaurant` RPC), staff invitation endpoints (`accept_restaurant_invitation`), workspace switcher |
-| **Phase 3** | Menus & Tables | `GET/POST/PATCH/DELETE /api/menu/categories`, `GET/POST/PATCH/DELETE /api/menu/items`, `GET/POST/PATCH /api/tables`, `GET /api/public/qr/:qrToken` |
-| **Phase 4** | Orders & Service | `POST /api/public/qr/orders`, `GET /api/orders/kitchen`, `PATCH /api/orders/:id/status`, `POST /api/public/qr/service-requests`, `PATCH /api/service-requests/:id` |
-| **Phase 5** | Bills, Inventory & Analytics | `GET /api/bills/:sessionId`, `GET/POST/PATCH /api/inventory`, `GET /api/analytics/summary` |
+| Source Code / Hint | HTTP | API Error Code |
+| --- | :---: | --- |
+| `23505` | `409` | `DUPLICATE_RESOURCE` |
+| `23503` | `400` | `FOREIGN_KEY_VIOLATION` |
+| `23502`, `23514`, `22023` | `400` | `VALIDATION_ERROR` |
+| `22P02` | `400` | `INVALID_IDENTIFIER` |
+| `42501` | `403` | `FORBIDDEN` |
+| `40P01`, `40001` | `409` | `CONCURRENT_MODIFICATION` |
+| `PGRST116` | `404` | `RESOURCE_NOT_FOUND` |
+| `P0001` (`LAST_ACTIVE_OWNER_REQUIRED`) | `409` | `LAST_ACTIVE_OWNER_REQUIRED` |
+| `P0001` (`ACTIVE_MEMBERSHIPS_EXIST`) | `409` | `ACTIVE_MEMBERSHIPS_EXIST` |
+| `P0001` (`TARGET_PROFILE_INACTIVE`) | `409` | `TARGET_PROFILE_INACTIVE` |
+| `P0001` (`ACTIVE_OWNER_REQUIRED`) | `409` | `ACTIVE_OWNER_REQUIRED` |
+| `P0001` (`RESTAURANT_NOT_FOUND`) | `404` | `RESTAURANT_NOT_FOUND` |
+| `P0001` (`ACTIVE_MEMBERSHIP_NOT_FOUND`) | `404` | `ACTIVE_MEMBERSHIP_NOT_FOUND` |
+| `P0001` (`SETTINGS_VERSION_CONFLICT`) | `409` | `SETTINGS_VERSION_CONFLICT` |
+| `22023` (`UNSUPPORTED_CURRENCY` / `INVALID_TIMEZONE` / `INVALID_TAX_RATE` / `INVALID_RESTAURANT_NAME` / `INVALID_CONTACT_EMAIL` / `INVALID_CONTACT_PHONE` / `INVALID_ADDRESS`) | `400` | `VALIDATION_ERROR` |
+| `P0001` (unrecognized hint) | `400` | `DATABASE_RULE_VIOLATION` |
 
-### Socket.IO Rooms (`backend/src/sockets/index.js`)
-Staff connections authenticate via Supabase Bearer JWT (`socket.handshake.auth.token`) + active profile + active membership in `socket.handshake.auth.restaurantId`, automatically joining only authorized tenant rooms:
-- `restaurant:{restaurantId}`
-- `restaurant:{restaurantId}:kitchen` (`owner`, `manager`, `kitchen`)
-- `restaurant:{restaurantId}:waiter` (`owner`, `manager`, `waiter`)
-- `restaurant:{restaurantId}:table:{tableId}` *(Phase 3/4 guest session tracking)*
-
-
----
-
-## Phase 2.3 — Workspace Verification Endpoint
-
-### `GET /api/restaurants/current`
-
-- **Auth & Middleware:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner', 'manager', 'kitchen', 'waiter'])` (default `allowInactiveRestaurant: false`).
-- **Required Headers:**
-  - `Authorization: Bearer <supabase_access_token>`
-  - `X-Restaurant-Id: <restaurant_uuid>`
-- **Database Execution:** Executes through the caller's user-scoped Supabase client (`req.supabase`) under PostgreSQL RLS (no service-role key).
-- **Success (`200 OK`):**
-  ```json
-  {
-    "success": true,
-    "data": {
-      "restaurant": {
-        "id": "<uuid>",
-        "name": "Spice Terrace",
-        "slug": "spice-terrace",
-        "currency": "INR",
-        "timezone": "Asia/Kolkata",
-        "taxRatePercent": 5,
-        "isActive": true,
-        "city": null,
-        "state": null,
-        "country": null
-      },
-      "membership": {
-        "id": "<uuid>",
-        "restaurantId": "<uuid>",
-        "role": "owner",
-        "isActive": true,
-        "createdAt": "2026-12-12T00:00:00.000Z"
-      },
-      "operationalStatus": "active"
-    }
-  }
-  ```
-- **Error Responses:**
-  - `400` (`VALIDATION_ERROR` / `MISSING_RESTAURANT_ID`) — missing or malformed `X-Restaurant-Id`.
-  - `401` (`UNAUTHORIZED`) — missing, invalid, or revoked Bearer JWT.
-  - `403` (`PROFILE_DEACTIVATED` / `FORBIDDEN` / `RESTAURANT_ACCESS_DENIED`) — deactivated profile or no active membership for the requested restaurant.
-  - `403` (`RESTAURANT_INACTIVE`) — restaurant is inactive (`restaurants.is_active = false`).
+</details>
 
 ---
 
-## Phase 2.4 & 2.4.1 — Staff Management & Invitation Endpoints
+## ✦ Socket.IO Rooms & Upcoming Phases
 
-All endpoints below execute through the caller's user-scoped Supabase JWT client (`req.supabase`) with zero service-role usage. Raw invitation tokens are returned **once** on creation/replacement, are never logged, and are never returned by list endpoints.
-
-### Tenant-Scoped Team & Invitation Routes
-
-**Middleware chain:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner', 'manager'])` (requires `Authorization: Bearer <jwt>` and `X-Restaurant-Id: <restaurant_uuid>`, active restaurant only).
-
-| Method & Path | Purpose | Permission Scope |
-| --- | --- | --- |
-| `GET /api/restaurants/team` | List active and historical team members via `get_restaurant_team(uuid)` (non-PII operational fields; never leaks unrelated restaurant data). | `owner`, `manager` |
-| `PATCH /api/restaurants/team/:membershipId/role` | Change a member's role via `update_restaurant_member_role(uuid, uuid, text)`. Body: `{ "role": "manager" \| "kitchen" \| "waiter" }`. | Owner: `manager`/`kitchen`/`waiter` (not owners or self). Manager: `kitchen`/`waiter` only. |
-| `POST /api/restaurants/team/:membershipId/revoke` | Deactivate a member's active membership via `revoke_restaurant_member(uuid, uuid)`. | Owner: `manager`/`kitchen`/`waiter`. Manager: `kitchen`/`waiter` only. Never owners or self (use `leave_restaurant`). |
-| `GET /api/restaurants/invitations` | List invitations for the active restaurant via `list_restaurant_invitations(uuid)` (returns metadata & derived status `pending`/`expired`/`accepted`/`revoked`; never returns `token` or `token_hash`). | `owner`, `manager` |
-| `POST /api/restaurants/invitations` | Create a new invitation via `create_restaurant_invitation(uuid, text, text)`. Body: `{ "email": "...", "role": "manager" \| "kitchen" \| "waiter" }`. Returns `201 Created` with one-time `token` (frontend formats shareable URL as `/invite#token=...`). | Owner: `manager`/`kitchen`/`waiter`. Manager: `kitchen`/`waiter` only. Owner role is forbidden. |
-| `POST /api/restaurants/invitations/:id/revoke` | Revoke an open invitation via `revoke_restaurant_invitation(uuid, uuid)`. | Owner: any invitation. Manager: `kitchen`/`waiter` invitations only. |
-| `POST /api/restaurants/invitations/:id/replace` | Replace an open or expired invitation and mint a fresh one-time token via `replace_restaurant_invitation(uuid, uuid)`. Returns `201 Created` with one-time `token`. | Owner: any replaceable invitation. Manager: `kitchen`/`waiter` invitations only. |
-
-### Account-Scoped Invitation Acceptance Route
-
-#### `POST /api/invitations/accept`
-
-- **Middleware chain:** `requireAuth` only (intentionally omits `requireActiveProfile` and `requireRestaurantRole` so newly registered, email-confirmed staff without a `public.profiles` row can provision their profile atomically without creating a restaurant).
-- **Required Headers:** `Authorization: Bearer <supabase_access_token>` (`X-Restaurant-Id` is not required).
-- **Request Body:** `{ "token": "<raw_invitation_token>" }`
-- **Behavior:** Calls 1-argument `public.accept_restaurant_invitation(p_token text)`, verifying `auth.users` account existence, non-deletion, non-ban, email confirmation, case-insensitive exact email match, live inviter Auth + profile + role authority, active restaurant, and non-deactivated profile. First-time staff profiles derive `full_name` from `auth.users.raw_user_meta_data->>'full_name'` (collected during signup) with safe fallback to the email local-part or `'SmartServe Team Member'`. Returns `201 Created` on initial acceptance and `200 OK` (`idempotentReplay: true`) on safe replay by the same active recipient.
-- **Key Error Codes (`errorHandler.js`):**
-  - `400` (`VALIDATION_ERROR`, `INVITATION_INVALID` on malformed token format)
-  - `403` (`FORBIDDEN`, `ACCOUNT_SUSPENDED`, `UNCONFIRMED_EMAIL`, `PROFILE_DEACTIVATED`, `ROLE_NOT_PERMITTED`, `INSUFFICIENT_ROLE`, `RESTAURANT_ACCESS_DENIED`, `RESTAURANT_INACTIVE`, `INVITATION_EMAIL_MISMATCH`, `INVITER_AUTHORITY_REVOKED`, `SELF_MODIFICATION_FORBIDDEN`)
-  - `404` (`INVITATION_NOT_FOUND`, `INVITATION_INVALID`, `MEMBERSHIP_NOT_FOUND`)
-  - `409` (`DUPLICATE_PENDING_INVITATION`, `ALREADY_RESTAURANT_MEMBER`, `INVITATION_ALREADY_ACCEPTED`, `MEMBERSHIP_INACTIVE`, `CONCURRENT_MODIFICATION`, `LAST_ACTIVE_OWNER_REQUIRED`)
-  - `410` (`INVITATION_EXPIRED`, `INVITATION_REVOKED`)
-  - `429` (`RESTAURANT_INVITATION_QUOTA_EXCEEDED`, `INVITER_INVITATION_QUOTA_EXCEEDED`)
+- **Current Handshake Auth (`backend/src/sockets/index.js`):** Staff validate Bearer JWT + active profile + active membership in `restaurantId`, joining `restaurant:{id}`, `:kitchen` (`owner`/`manager`/`kitchen`), or `:waiter` (`owner`/`manager`/`waiter`). *Continuous post-handshake revalidation is required before transmitting private events in Phases 8–10.*
+- **Planned Operational APIs (Phases 4–13):**
+  - **Phases 4–5 (Menus &amp; Tables):** `/api/menu/categories`, `/api/menu/items`, `/api/tables`, `/api/public/qr/:qrToken`
+  - **Phases 6–9 (Orders &amp; Service):** `POST /api/public/qr/orders`, `/api/orders/kitchen`, `/api/public/qr/service-requests`
+  - **Phases 11–13 (Bills, Inventory, Analytics):** `/api/bills/:sessionId`, `/api/inventory`, `/api/analytics/summary`
 
 ---
 
-## Phase 3 — Owner Dashboard & Restaurant Settings Endpoints
+<div align="center">
 
-All Phase 3 endpoints execute strictly through the caller's user-scoped Supabase JWT client (`req.supabase`) with zero service-role usage, requiring `Authorization: Bearer <jwt>` and `X-Restaurant-Id: <restaurant_uuid>` on an active restaurant.
+<sub>Built with warm stone, walnut, brass &amp; terracotta — **SmartServe** · Hospitality, engineered.</sub>
 
-### `GET /api/restaurants/dashboard`
-
-- **Middleware chain:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner', 'manager'])` (`kitchen` and `waiter` receive `403 FORBIDDEN`).
-- **Database Execution:** Invokes `public.get_restaurant_dashboard_summary(p_restaurant_id uuid)` and computes deterministic `profileCompleteness` and `readiness` (strictly from verified implemented milestones — workspace creation, business contact/address completeness, operational preferences, and additional team members; never penalizes unreleased Phase 4+ modules).
-- **Success (`200 OK`):** Returns `{ actorRole, restaurant (including settingsVersion), metrics: { activeTeamCount, ownerCount, managerCount, kitchenCount, waiterCount, pendingInvitationsCount }, profileCompleteness, readiness, recentActivity }`. `pendingInvitationsCount` is an exact untruncated count of unexpired, unaccepted, unrevoked, unsuperseded invitations; `recentActivity` returns up to 8 privacy-minimized audit entries (actor/target names and roles only; zero emails, tokens, or hashes).
-
-### `PATCH /api/restaurants/settings`
-
-- **Middleware chain:** `requireAuth` → `requireActiveProfile` → `requireRestaurantRole(['owner'])` (`manager`, `kitchen`, and `waiter` receive `403 FORBIDDEN`).
-- **Strict Allow-List Request Body:** Accepts only `settingsVersion` (positive integer for optimistic concurrency) and the 12 editable fields: `name`, `description`, `contactEmail`, `contactPhone`, `address: { line1, city, state, postalCode, country }`, `currency` (12 ISO 4217 allow-listed codes), `timezone` (valid IANA timezone verified against `pg_catalog.pg_timezone_names`), and `taxRatePercent` (`0`–`100`, rounded to 2 decimal places). Any forbidden/unknown field (`id`, `slug`, `isActive`, `role`, `createdAt`, etc.) is rejected with `400 VALIDATION_ERROR`.
-- **Database Execution:** Invokes `public.update_restaurant_settings(...)`, re-verifying authoritative `auth.users` eligibility, active profile, active restaurant, and active `owner` membership after acquiring `restaurants(id) FOR UPDATE`, incrementing `settings_version`, and logging `'restaurant_settings_updated'` in `public.restaurant_staff_audit_logs`.
-- **Success (`200 OK`):** Returns `{ restaurant }` with the incremented `settingsVersion`.
-- **Conflict (`409 SETTINGS_VERSION_CONFLICT`):** Returned when another concurrent session updated settings first; the frontend preserves the owner's draft, loads the latest server values, and offers explicit reconciliation.
+</div>
