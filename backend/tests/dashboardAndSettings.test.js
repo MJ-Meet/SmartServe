@@ -38,10 +38,10 @@ test('computeOperationalReadiness calculates strictly from authoritative impleme
     { activeTeamCount: 1, pendingInvitationsCount: 0 }
   );
 
-  assert.equal(minimal.readiness.actionableTotal, 4);
+  assert.equal(minimal.readiness.actionableTotal, 5);
   assert.equal(minimal.readiness.completedCount, 1); // operational_preferences only
-  assert.equal(minimal.readiness.percent, 25);
-  assert.equal(minimal.readiness.upcomingCount, 3);
+  assert.equal(minimal.readiness.percent, 20);
+  assert.equal(minimal.readiness.upcomingCount, 2);
 
   const complete = computeOperationalReadiness(
     {
@@ -54,10 +54,15 @@ test('computeOperationalReadiness calculates strictly from authoritative impleme
       timezone: 'Asia/Kolkata',
       taxRatePercent: 5,
     },
-    { activeTeamCount: 2, pendingInvitationsCount: 0 }
+    {
+      activeTeamCount: 2,
+      pendingInvitationsCount: 0,
+      activeCategoriesCount: 1,
+      validReadyMenuItemsCount: 1,
+    }
   );
 
-  assert.equal(complete.readiness.completedCount, 4);
+  assert.equal(complete.readiness.completedCount, 5);
   assert.equal(complete.readiness.percent, 100);
   assert.equal(complete.profileCompleteness.percent, 100);
 });

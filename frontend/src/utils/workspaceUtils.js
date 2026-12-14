@@ -205,7 +205,7 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
     {
       group: 'Restaurant Operations',
       items: [
-        { id: 'menu', label: 'Menu Management', icon: 'UtensilsCrossed', available: false, phase: 'Phase 4' },
+        { id: 'menu', label: 'Menu Management', to: `${base}/menu`, icon: 'UtensilsCrossed', available: true },
         { id: 'tables', label: 'Tables & QR', icon: 'QrCode', available: false, phase: 'Phase 5' },
         { id: 'orders', label: 'Orders', icon: 'ClipboardList', available: false, phase: 'Phase 6' },
         { id: 'kitchen', label: 'Kitchen', icon: 'ChefHat', available: false, phase: 'Phase 7' },

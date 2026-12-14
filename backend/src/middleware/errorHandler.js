@@ -422,6 +422,25 @@ const normalizeError = (err) => {
  * Centralized Express error handling middleware.
  */
 export const errorHandler = (err, req, res, _next) => {
+  if (err?.name === 'MulterError') {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        success: false,
+        error: {
+          code: 'IMAGE_TOO_LARGE',
+          message: 'Image file size exceeds the 5 MB maximum limit.',
+        },
+      });
+    }
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'INVALID_UPLOAD_REQUEST',
+        message: 'Invalid multipart image upload request.',
+      },
+    });
+  }
+
   const normalized = normalizeError(err);
 
   if (normalized.statusCode >= 500) {

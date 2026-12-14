@@ -61,6 +61,12 @@ const TeamPage = lazy(() => import('./pages/TeamPage').then((m) => ({ default: m
 const RestaurantSettingsPage = lazy(() =>
   import('./pages/RestaurantSettingsPage').then((m) => ({ default: m.RestaurantSettingsPage }))
 );
+const MenuManagementPage = lazy(() =>
+  import('./pages/MenuManagementPage').then((m) => ({ default: m.MenuManagementPage }))
+);
+const MenuPreviewPage = lazy(() =>
+  import('./pages/MenuPreviewPage').then((m) => ({ default: m.MenuPreviewPage }))
+);
 
 function AuthWithTenantCleanup({ children }) {
   const { clearWorkspace } = useAppContext();
@@ -127,6 +133,8 @@ const router = createBrowserRouter(
           <Route index element={<WorkspaceIndexRedirect />} />
           <Route path="overview" element={<WorkspaceOverviewPage />} />
           <Route path="team" element={<TeamPage />} />
+          <Route path="menu" element={<MenuManagementPage />} />
+          <Route path="menu/preview" element={<MenuPreviewPage />} />
           <Route path="settings" element={<RestaurantSettingsPage />} />
         </Route>
       </Route>

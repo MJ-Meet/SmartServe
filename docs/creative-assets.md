@@ -115,6 +115,19 @@
 ## ✦ Complete Production Asset Inventory
 
 <details open>
+<summary><b>Phase 4 · Menu Management Blender 5.3.1 Cycles WebP Assets (86,004 B / 84.0 KiB)</b></summary>
+
+<br/>
+
+| Runtime WebP | Source `.blend` Master | Resolution | Size | UI Component |
+| --- | --- | :---: | :---: | --- |
+| [`menu-collection.webp`](../frontend/src/assets/illustrations/menu/menu-collection.webp) | [`01_menu_collection.blend`](../design/blender/phase-4/01_menu_collection.blend) | `1280×960` (`4:3`) | `25,478` B (`24.9 KiB`) | `MenuManagementPage.jsx` empty categories state |
+| [`first-menu-item.webp`](../frontend/src/assets/illustrations/menu/first-menu-item.webp) | [`02_first_menu_item.blend`](../design/blender/phase-4/02_first_menu_item.blend) | `1280×960` (`4:3`) | `26,316` B (`25.7 KiB`) | `MenuManagementPage.jsx` empty dishes state |
+| [`menu-organization.webp`](../frontend/src/assets/illustrations/menu/menu-organization.webp) | [`03_menu_organization.blend`](../design/blender/phase-4/03_menu_organization.blend) | `1280×800` (`16:10`) | `34,210` B (`33.4 KiB`) | `MenuCategoryModal.jsx` header card |
+
+</details>
+
+<details open>
 <summary><b>Phase 3 · Blender 5.3.1 Cycles WebP Assets (133,220 B / 130.1 KiB)</b></summary>
 
 <br/>
@@ -141,7 +154,7 @@
 
 </details>
 
-> **Bundled Total:** `177,192` bytes (**`173.0 KiB`**) across 7 statically imported WebP assets — zero runtime network image dependencies.
+> **Bundled Total:** `263,196` bytes (**`257.0 KiB`**) across 10 statically imported WebP assets — zero runtime network image dependencies.
 
 ---
 

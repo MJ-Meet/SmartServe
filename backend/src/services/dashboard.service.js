@@ -86,6 +86,9 @@ export const computeOperationalReadiness = (restaurant, metrics) => {
 
   const activeTeamCount = Number(metrics?.activeTeamCount ?? 0);
   const pendingInvitationsCount = Number(metrics?.pendingInvitationsCount ?? 0);
+  const activeCategoriesCount = Number(metrics?.activeCategoriesCount ?? 0);
+  const validReadyMenuItemsCount = Number(metrics?.validReadyMenuItemsCount ?? 0);
+  const hasMenuReady = activeCategoriesCount >= 1 && validReadyMenuItemsCount >= 1;
 
   const items = [
     {
@@ -123,11 +126,10 @@ export const computeOperationalReadiness = (restaurant, metrics) => {
     {
       id: 'digital_menu',
       title: 'Digital menu setup',
-      description: 'Organize menu categories, dishes, modifiers, and pricing.',
-      completed: false,
-      upcoming: true,
-      phase: 'Phase 4',
-      actionType: null,
+      description: 'Publish at least one active category and one valid available menu item.',
+      completed: hasMenuReady,
+      upcoming: false,
+      actionType: 'menu',
     },
     {
       id: 'tables_and_qr',
@@ -365,6 +367,30 @@ export const getRestaurantDashboard = async ({ supabase, restaurantId }) => {
     waiterCount: assertNonNegativeInteger(data.metrics.waiterCount, 'waiterCount'),
     revokedMemberCount: assertNonNegativeInteger(data.metrics.revokedMemberCount, 'revokedMemberCount'),
     pendingInvitationsCount: assertNonNegativeInteger(data.metrics.pendingInvitationsCount, 'pendingInvitationsCount'),
+    activeCategoriesCount:
+      data.metrics.activeCategoriesCount !== undefined
+        ? assertNonNegativeInteger(data.metrics.activeCategoriesCount, 'activeCategoriesCount')
+        : 0,
+    activeMenuItemsCount:
+      data.metrics.activeMenuItemsCount !== undefined
+        ? assertNonNegativeInteger(data.metrics.activeMenuItemsCount, 'activeMenuItemsCount')
+        : 0,
+    availableMenuItemsCount:
+      data.metrics.availableMenuItemsCount !== undefined
+        ? assertNonNegativeInteger(data.metrics.availableMenuItemsCount, 'availableMenuItemsCount')
+        : 0,
+    unavailableMenuItemsCount:
+      data.metrics.unavailableMenuItemsCount !== undefined
+        ? assertNonNegativeInteger(data.metrics.unavailableMenuItemsCount, 'unavailableMenuItemsCount')
+        : 0,
+    archivedMenuItemsCount:
+      data.metrics.archivedMenuItemsCount !== undefined
+        ? assertNonNegativeInteger(data.metrics.archivedMenuItemsCount, 'archivedMenuItemsCount')
+        : 0,
+    validReadyMenuItemsCount:
+      data.metrics.validReadyMenuItemsCount !== undefined
+        ? assertNonNegativeInteger(data.metrics.validReadyMenuItemsCount, 'validReadyMenuItemsCount')
+        : 0,
   };
 
   const { profileCompleteness, readiness } = computeOperationalReadiness(restaurant, metrics);
