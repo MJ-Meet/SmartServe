@@ -203,8 +203,13 @@ All staff endpoints run via `req.supabase` under PostgreSQL RLS with zero servic
 ## ✦ Socket.IO Rooms & Upcoming Phases
 
 - **Current Handshake Auth (`backend/src/sockets/index.js`):** Staff validate Bearer JWT + active profile + active membership in `restaurantId`, joining `restaurant:{id}`, `:kitchen` (`owner`/`manager`/`kitchen`), or `:waiter` (`owner`/`manager`/`waiter`). *Continuous post-handshake revalidation is required before transmitting private events in Phases 8–10.*
-- **Planned Operational APIs (Phases 4–13):**
-  - **Phases 4–5 (Menus &amp; Tables):** `/api/menu/categories`, `/api/menu/items`, `/api/tables`, `/api/public/qr/:qrToken`
+- **Phase 4 Menu &amp; Storage APIs (`backend/src/routes/menu.routes.js`, Owner/Manager RBAC via `X-Restaurant-Id`):**
+  - `GET /api/restaurants/menu/summary` · `GET /api/restaurants/menu/preview`
+  - `GET/POST /api/restaurants/menu/categories` · `PATCH /api/restaurants/menu/categories/:categoryId` · `POST /api/restaurants/menu/categories/reorder` · `POST .../archive` · `POST .../restore`
+  - `GET/POST /api/restaurants/menu/items` · `GET/PATCH /api/restaurants/menu/items/:itemId` · `PATCH .../availability` · `POST .../archive` · `POST .../restore` · `POST /api/restaurants/menu/items/bulk`
+  - `POST/DELETE /api/restaurants/menu/items/:itemId/image` (`multipart/form-data` field `image`, validated &amp; re-encoded to WebP via `sharp`, stored in private bucket `menu-images` via user-scoped Supabase Storage RLS)
+- **Planned Operational APIs (Phases 5–13):**
+  - **Phase 5 (Tables &amp; QR):** `/api/tables`, `/api/public/qr/:qrToken`
   - **Phases 6–9 (Orders &amp; Service):** `POST /api/public/qr/orders`, `/api/orders/kitchen`, `/api/public/qr/service-requests`
   - **Phases 11–13 (Bills, Inventory, Analytics):** `/api/bills/:sessionId`, `/api/inventory`, `/api/analytics/summary`
 

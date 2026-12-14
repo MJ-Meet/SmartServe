@@ -170,8 +170,8 @@ All Migration 001 functions are explicitly owned by `postgres`, use `SET search_
 
 | Migration | Target Phase | Planned Tables &amp; Composite Keys |
 | :---: | :---: | --- |
-| `005` | **Phase 4–5** | `public.tables`, `public.menu_categories`, `public.menu_items` with composite FKs `(restaurant_id, category_id)` + RLS |
-| `006` | **Phase 6–8** | `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `orders`, `order_items`, `order_status_history`, `service_requests` |
+| `005` | **Phase 4** *(Pending Hosted)* | `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, `menu_item_media`, `menu_storage_policy_settings`, `restaurant_menu_storage_quotas`, `user_menu_upload_quotas` + private Storage bucket `menu-images` + currency lock + `digital_menu` dashboard readiness |
+| `006` | **Phase 5–6** | `public.tables`, `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `orders`, `order_items`, `order_status_history`, `service_requests` |
 | `007` | **Phase 11–12** | `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) |
 
 ---

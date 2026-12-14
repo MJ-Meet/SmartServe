@@ -250,6 +250,7 @@ export function WorkspaceOverviewPage({ fetchDashboardOverride = null }) {
 
   const resolveChecklistHref = (actionType) => {
     if (actionType === 'team') return `/app/${activeRestaurant.id}/team`;
+    if (actionType === 'menu') return `/app/${activeRestaurant.id}/menu`;
     if (actionType === 'settings_profile') return isOwner ? `/app/${activeRestaurant.id}/settings` : null;
     if (actionType === 'settings_preferences') {
       return isOwner ? `/app/${activeRestaurant.id}/settings?section=preferences` : null;
@@ -291,7 +292,19 @@ export function WorkspaceOverviewPage({ fetchDashboardOverride = null }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <Button as={Link} to={`/app/${activeRestaurant.id}/team`} size="md">
+              <Button as={Link} to={`/app/${activeRestaurant.id}/menu`} size="md">
+                <span>
+                  {(dashboard?.metrics?.activeMenuItemsCount ?? 0) > 0
+                    ? 'Manage Menu'
+                    : 'Create First Menu Item'}
+                </span>
+              </Button>
+              {(dashboard?.metrics?.activeMenuItemsCount ?? 0) > 0 && (
+                <Button as={Link} to={`/app/${activeRestaurant.id}/menu/preview`} variant="secondary" size="md">
+                  <span>Preview Digital Menu</span>
+                </Button>
+              )}
+              <Button as={Link} to={`/app/${activeRestaurant.id}/team`} variant="secondary" size="md">
                 <UserPlus className="h-4 w-4" aria-hidden="true" />
                 <span>Manage Team &amp; Invitations</span>
               </Button>

@@ -209,8 +209,8 @@ SmartServe/
  ✅ Phase 1   Infrastructure, Supabase schema, RLS, JWT + RBAC, Socket.IO handshake
  ✅ Phase 2   Authentication · restaurant onboarding · workspaces · staff invitations
  ✅ Phase 3   Owner dashboard · restaurant settings · Blender-rendered visuals
- ⏳ Phase 4   Menu categories, items, availability, pricing
- ░░ Phase 5   Tables &amp; signed QR codes
+ ✅ Phase 4   Menu management, variants, add-ons &amp; private WebP storage (pending hosted M005)
+ ⏳ Phase 5   Tables &amp; signed QR codes
  ░░ Phase 6   Guest QR landing &amp; menu browsing
  ░░ Phase 7   Cart, ordering, server-side pricing
  ░░ Phase 8   Kitchen Display System (real-time)

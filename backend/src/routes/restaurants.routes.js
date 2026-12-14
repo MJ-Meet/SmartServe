@@ -15,6 +15,7 @@ import {
   getDashboardHandler,
   updateRestaurantSettingsHandler,
 } from '../controllers/dashboard.controller.js';
+import menuRoutes from './menu.routes.js';
 import {
   createInvitationHandler,
   getTeamHandler,
@@ -110,6 +111,15 @@ router.patch(
   requireActiveProfile,
   requireRestaurantRole(OWNER_ONLY_ROLES),
   updateRestaurantSettingsHandler
+);
+
+// Phase 4 Menu Management & Private Image Storage (Owner & Manager ONLY; kitchen/waiter denied)
+router.use(
+  '/menu',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  menuRoutes
 );
 
 export default router;

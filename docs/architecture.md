@@ -131,7 +131,8 @@ flowchart LR
 
 <br/>
 
-1. **Menu Management, Tables &amp; Signed QR (Phases 4–5):** Composite-FK `menu_categories`, `menu_items`, `tables`, and QR tokens.
+1. **Menu Management &amp; Private Storage (Phase 4 — Implemented on review branch):** `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, and `menu_item_media` with composite `(restaurant_id, ...)` foreign keys, `multer` + `sharp` server-side WebP sanitization, private Supabase Storage bucket `menu-images`, signed URLs, and currency-change lock once dishes exist.
+2. **Tables &amp; Signed QR (Phase 5+):** Composite-FK `tables` and signed QR tokens.
 2. **Express-Gated Guest QR Ordering (Phases 6–7):** Server-side `qr_code_token`, `session_token`, canonical pricing from `menu_items`, and per-IP/session rate limiting — zero anonymous DB writes.
 3. **Socket.IO Continuous Revalidation (Mandatory Before Phases 8–10):** Post-handshake eviction/reconciliation on JWT expiration, logout, membership revocation, profile deactivation, role changes, and workspace switches (see [`docs/security.md`](security.md)).
 

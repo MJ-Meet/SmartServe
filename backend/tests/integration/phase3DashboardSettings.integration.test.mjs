@@ -292,7 +292,7 @@ test('P3-E2E: Owner & Manager dashboard metrics, Kitchen/Waiter denial, Owner-on
   ).data;
   assert.equal(dashAfter.restaurant.name, 'Terracotta Table Bistro');
   assert.equal(dashAfter.restaurant.settingsVersion, 2);
-  assert.equal(dashAfter.readiness.percent, 100);
+  assert.equal(dashAfter.readiness.percent, 80);
 
   // 7. Stale settingsVersion=1 rejected with 409 SETTINGS_VERSION_CONFLICT
   const staleRes = await fetch(`${baseUrl}/api/restaurants/settings`, {
