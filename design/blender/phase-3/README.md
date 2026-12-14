@@ -1,26 +1,103 @@
-# SmartServe — Phase 3 Blender 3D Asset Production Manifest
+<div align="center">
 
-## Status: `PASS` (Live Blender 5.3.1 + `blender-mcp` Add-on v2.4, Protocol 19)
+<img src="../../../docs/assets/brand-cloche.webp" alt="SmartServe brass and terracotta cloche emblem" width="130" />
 
-All four Phase 3 hospitality 3D architectural assets were authored procedurally in **Blender 5.3.1** via the live **`blender-mcp`** socket (`localhost:9876`), rendered with **Cycles CPU + OpenImageDenoise** (`40`–`48` adaptive samples, Standard color management, warm `#F8F6F2` studio shadow-catcher ground, 3-point softbox daylight + warm interior fill), visually inspected, and exported as optimized WebP files bundled statically by Vite.
+# ✦ Phase 3 Blender 3D Production
+
+### *Procedural hospitality still-life masters authored live via `blender-mcp`.*
+
+[🏠 Home](../../../README.md) · [Creative Manifest](../../../docs/creative-assets.md) · [Architecture](../../../docs/architecture.md)
+
+<br/>
+
+![Blender](https://img.shields.io/badge/BLENDER-5.3.1-C85A32?style=for-the-badge&labelColor=1A1714)
+![MCP](https://img.shields.io/badge/BLENDER_MCP-ADDON_v2.4_P19-D4A86A?style=for-the-badge&labelColor=1A1714)
+![Renderer](https://img.shields.io/badge/CYCLES-OIDN_DENOISE-5A3D2B?style=for-the-badge&labelColor=1A1714)
+![Status](https://img.shields.io/badge/VERIFIED-PASS-2E6F40?style=for-the-badge&labelColor=1A1714)
+
+</div>
 
 ---
 
-## Produced Blender `.blend` Masters & Optimized WebP Exports
+## ✦ Production Pipeline
 
-| Asset ID | `.blend` Master Source | Runtime Bundled WebP | Resolution | WebP Size | UI Placement |
-| --- | --- | --- | :---: | :---: | --- |
-| **Asset 01 — Signature Miniature Restaurant** | `design/blender/phase-3/01_miniature_restaurant.blend` | `frontend/src/assets/illustrations/dashboard/miniature-restaurant.webp` | `1280×960` (`4:3`) | `42,290` B (`41.3 KiB`) | `WorkspaceOverviewPage.jsx` signature welcome header |
-| **Asset 02 — Restaurant Administration** | `design/blender/phase-3/02_restaurant_administration.blend` | `frontend/src/assets/illustrations/dashboard/restaurant-administration.webp` | `1280×960` (`4:3`) | `35,888` B (`35.0 KiB`) | `RestaurantSettingsPage.jsx` owner administration intro |
-| **Asset 03 — Operational Readiness** | `design/blender/phase-3/03_operational_readiness.blend` | `frontend/src/assets/illustrations/dashboard/operational-readiness.webp` | `1280×800` (`16:10`) | `25,426` B (`24.8 KiB`) | `WorkspaceOverviewPage.jsx` readiness checklist banner |
-| **Asset 04 — SmartServe Brand Object** | `design/blender/phase-3/04_smartserve_brand_object.blend` | `frontend/src/assets/illustrations/dashboard/smartserve-brand-object.webp` | `1024×1024` (`1:1`) | `29,616` B (`28.9 KiB`) | `RouteChunkBoundary.jsx` (`RouteLoadingFallback`) & brand accent |
+All four Phase 3 scenes were procedurally modeled and lit in **Blender 5.3.1** over the live **`blender-mcp`** socket (`localhost:9876`, addon `v2.4`, protocol `19`), rendered with **Cycles CPU + OpenImageDenoise** (`40`–`48` adaptive samples, Standard color management, `#F8F6F2` warm ivory studio shadow-catcher ground, 3-point softbox daylight + warm interior fill), visually inspected, and statically imported via [`ArchitecturalVisualFrame.jsx`](../../../frontend/src/components/dashboard/ArchitecturalVisualFrame.jsx).
 
-- **Total Phase 3 Blender WebP footprint:** `133,220` bytes (**`130.1 KiB`**).
-- **Runtime 3D engine overhead:** Zero (`three` is not installed; all visuals load as lightweight static WebP assets with explicit `width`/`height` for `CLS = 0`).
+```mermaid
+flowchart LR
+    M["Procedural Python<br/>via blender-mcp :9876"] --> B[(".blend Masters<br/>design/blender/phase-3/")]
+    B -- "Cycles CPU + OIDN<br/>40-48 Samples" --> W["Optimized Static WebP<br/>130.1 KiB Total"]
+    W -- "Static ES Import<br/>Zero Runtime 3D" --> V["Vite Production Bundle<br/>CLS = 0"]
+```
 
 ---
 
-## Materials & Lighting System
+## ✦ Scene Inventory & Camera Specs
 
-- **Palette:** Warm ivory studio ground (`#F8F6F2`), honed travertine (`#DDD1BF`/`#E0D5C5`), warm limestone (`#EAE1D3`), walnut wood (`#583B29`), warm oak (`#BD966D`), glazed SmartServe terracotta (`#C85A32`), brushed brass (`#D4A86A`), matte ceramic (`#F8F4EC`), anodized charcoal (`#24201C`), and olive botanical foliage (`#587451`).
-- **Integration Component:** `frontend/src/components/dashboard/ArchitecturalVisualFrame.jsx` imports all four WebP renders via static ES modules.
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🏛️ `01_miniature_restaurant.blend`
+<img src="../../../docs/assets/hero-restaurant.webp" alt="Miniature restaurant 3D scene" width="100%" />
+
+- **Metrics:** `183,002` B `.blend` · `121` meshes · `6` lights (`KeySoftbox`, `WarmFill`, `RimLight`, `PendantGlow_0..2`) · `13` materials
+- **Camera & World:** `ORTHO` (`7.45`) · `SmartServeStudioWorld`
+- **Export:** [`miniature-restaurant.webp`](../../../frontend/src/assets/illustrations/dashboard/miniature-restaurant.webp) (`1280×960` · `41.3 KiB`)
+
+</td>
+<td width="50%" valign="top">
+
+### 📜 `02_restaurant_administration.blend`
+<img src="../../../docs/assets/admin-desk.webp" alt="Restaurant administration desk 3D scene" width="100%" />
+
+- **Metrics:** `116,605` B `.blend` · `40` meshes · `3` lights · `11` materials
+- **Camera & World:** `ORTHO` (`5.45`) · `SmartServeAdminWorld`
+- **Export:** [`restaurant-administration.webp`](../../../frontend/src/assets/illustrations/dashboard/restaurant-administration.webp) (`1280×960` · `35.0 KiB`)
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🧩 `03_operational_readiness.blend`
+<img src="../../../docs/assets/readiness.webp" alt="Operational readiness modular 3D scene" width="100%" />
+
+- **Metrics:** `136,682` B `.blend` · `28` meshes · `3` lights · `10` materials
+- **Camera & World:** `ORTHO` (`6.25`) · `SmartServeReadinessWorld`
+- **Export:** [`operational-readiness.webp`](../../../frontend/src/assets/illustrations/dashboard/operational-readiness.webp) (`1280×800` · `24.8 KiB`)
+
+</td>
+<td width="50%" valign="top">
+
+### 🔔 `04_smartserve_brand_object.blend`
+<img src="../../../docs/assets/brand-cloche.webp" alt="SmartServe cloche brand object" width="100%" />
+
+- **Metrics:** `149,941` B `.blend` · `15` meshes · `3` lights · `7` materials
+- **Camera & World:** `PERSP` (`85mm`) · `SmartServeBrandWorld`
+- **Export:** [`smartserve-brand-object.webp`](../../../frontend/src/assets/illustrations/dashboard/smartserve-brand-object.webp) (`1024×1024` · `28.9 KiB`)
+
+</td>
+</tr>
+</table>
+
+---
+
+## ✦ Material Palette Reference
+
+| Material Family | Hex Token | Application |
+| --- | --- | --- |
+| Warm Ivory Studio Ground | `#F8F6F2` | Seamless shadow-catcher floor |
+| Honed Travertine & Limestone | `#DDD1BF` · `#E0D5C5` · `#EAE1D3` | Architectural bases & stone counters |
+| Walnut & Warm Oak | `#583B29` · `#BD966D` | Dining tables, frames & cabinetry |
+| Glazed SmartServe Terracotta | `#C85A32` | Brand ceramic cloches, pendants & accents |
+| Brushed Brass & Matte Ceramic | `#D4A86A` · `#F8F4EC` | Table hardware, seals & tableware |
+| Anodized Charcoal & Olive | `#24201C` · `#587451` | Dark contrast framing & botanical accents |
+
+---
+
+<div align="center">
+
+<sub>Built with warm stone, walnut, brass &amp; terracotta — **SmartServe** · Hospitality, engineered.</sub>
+
+</div>
