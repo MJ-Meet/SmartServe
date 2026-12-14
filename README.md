@@ -1,196 +1,232 @@
-# SmartServe — Smart QR Restaurant Ordering & Management System
+<div align="center">
 
-SmartServe is a multi-restaurant SaaS platform for cafés and restaurants that connects **Customers**, **Owners**, **Kitchen Staff**, and **Waiters** around table-level QR ordering and real-time floor operations.
+<img src="docs/assets/brand-cloche.webp" alt="SmartServe terracotta cloche emblem rendered in Blender" width="170" />
 
-> **Current Milestone:** **Phase 1 Complete** — Infrastructure Foundation, hardened Supabase PostgreSQL Migration `001` (`auth.users`, `public.profiles`, `public.restaurants`, `public.restaurant_members`, RLS, triggers, RPCs) applied & audited on hosted dev (`amwjxkvvnraoynzkyfta`), Express JWT + RBAC middleware, Socket.IO handshake auth, React Supabase/Axios plumbing, permanent mocked & local-Supabase integration suites. Ready for **Phase 2 (Authentication, Restaurant Onboarding & Staff Identity)**.
+# SmartServe
+
+### *Every table, one scan away.*
+
+**A multi-tenant QR ordering &amp; restaurant operations platform for cafés and restaurants.**
+Guests scan. Kitchens fire. Waiters glide. Owners see everything.
+
+<br/>
+
+![Phase](https://img.shields.io/badge/PHASE_3-COMPLETE-C85A32?style=for-the-badge&labelColor=1A1714)
+![Postgres](https://img.shields.io/badge/SUPABASE-POSTGRES_17-D4A86A?style=for-the-badge&labelColor=1A1714)
+![RLS](https://img.shields.io/badge/ROW_LEVEL-SECURITY-5A3D2B?style=for-the-badge&labelColor=1A1714)
+![Blender](https://img.shields.io/badge/ART-BLENDER_5.3_CYCLES-E9E1D4?style=for-the-badge&labelColor=1A1714&logoColor=C85A32)
+
+<br/>
+
+<img src="docs/assets/hero-restaurant.webp" alt="Isometric 3D cutaway of a SmartServe restaurant: walnut tables with QR stands, terracotta pendants, kitchen pass" width="720" />
+
+<sub>*The dining room above is modelled &amp; rendered in Blender (Cycles) — the same artwork ships inside the owner dashboard.*</sub>
+
+</div>
 
 ---
 
-## Technology Stack
+## ✦ The Idea
+
+SmartServe puts four experiences on one secure backbone:
+
+| | Interface | What it does |
+| :---: | --- | --- |
+| 🍽️ | **Guest** | Scan the table QR → browse the menu → order → track → settle the bill |
+| 🧑‍💼 | **Owner / Manager** | Restaurants, team, settings, menu, tables, QR codes, inventory, analytics |
+| 👨‍🍳 | **Kitchen** | Tickets arrive instantly; update preparation status in real time |
+| 🛎️ | **Waiter** | Receive table service requests and manage guest assistance |
+
+> One account can belong to **many restaurants** with a **different role in each** — all tenant isolation is enforced by PostgreSQL itself, not just application code.
+
+---
+
+## ✦ What Exists Today
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🔐 Auth &amp; Onboarding
+- Supabase Auth with PKCE: register, verify email, login, reset password
+- Atomic, idempotent restaurant creation with DB-level quotas
+- Session-bound recovery and tenant-safe workspace switching
+
+### 👥 Staff &amp; Permissions
+- One-time invitation links (SHA-256 hashed tokens, 72h expiry)
+- Owner → Manager → Kitchen / Waiter hierarchy enforced in SQL
+- Last-owner protection, audited role changes &amp; revocations
+
+</td>
+<td width="50%" valign="top">
+
+### 📊 Owner Dashboard
+- Real database-backed metrics, never fabricated numbers
+- Operational-readiness checklist that never penalises future modules
+- Role-aware views for Owner, Manager, Kitchen &amp; Waiter
+
+### ⚙️ Restaurant Settings
+- Business profile, address, currency, IANA timezone, tax rate
+- Optimistic concurrency (`settings_version`) with draft-preserving conflict recovery
+- Owner-only, enforced in UI, Express **and** PostgreSQL
+
+</td>
+</tr>
+</table>
+
+<div align="center">
+<img src="docs/assets/readiness.webp" alt="Modular readiness platform: profile, preferences, team, and a future QR bay" width="440" />
+<img src="docs/assets/admin-desk.webp" alt="Administration desk with ledger, venue model, brass seal and ruler" width="300" />
+</div>
+
+---
+
+## ✦ Architecture at a Glance
+
+```mermaid
+flowchart LR
+    G["Guest / Staff Browser<br/>React + Vite + Tailwind"] -- "Supabase Auth (PKCE)" --> A[("Supabase Auth")]
+    G -- "Bearer JWT + X-Restaurant-Id" --> E["Express API<br/>Socket.IO"]
+    E -- "User-scoped client<br/>(publishable key + user JWT)" --> P[("PostgreSQL 17<br/>RLS + SECURITY DEFINER RPCs")]
+    A -. "auth.users" .- P
+```
+
+**Security principles**
+
+- 🛡️ **RLS first** — Express forwards the caller's JWT; it never silently uses a service-role key.
+- 🔒 **Hardened RPCs** — every `SECURITY DEFINER` function is owned by `postgres`, uses an empty `search_path`, and is granted only to `authenticated`.
+- 🧾 **Immutable migrations** — applied migrations are SHA-256 pinned and only changed via new forward migrations.
+- 🧪 **Proven under concurrency** — multi-connection tests across `READ COMMITTED`, `REPEATABLE READ` and `SERIALIZABLE`.
+
+---
+
+## ✦ Tech Stack
 
 | Layer | Technologies |
 | --- | --- |
-| **Frontend** | React 18, Vite, Tailwind CSS, React Router, Axios, Lucide React, `@supabase/supabase-js` |
-| **Backend** | Node.js (ESM), Express.js, `@supabase/supabase-js`, Socket.IO, CORS, dotenv, Nodemon |
-| **Database & Auth** | Supabase PostgreSQL (UUID primary keys, composite FKs, Row Level Security) & Supabase Auth |
+| **Frontend** | React 18 · Vite 6 · Tailwind CSS · React Router · Axios · Lucide · `@supabase/supabase-js` |
+| **Backend** | Node.js (ESM) · Express · Socket.IO · `@supabase/supabase-js` |
+| **Data &amp; Auth** | Supabase PostgreSQL 17 · Row Level Security · Supabase Auth |
+| **Art** | Blender 5.3 (Cycles) renders shipped as lightweight WebP — no runtime 3D engine |
 
 ---
 
-## Monorepo Structure
+## ✦ Quick Start
 
-```text
-SmartServe/
-├── supabase/
-│   ├── config.jsonc                              # Pinned Supabase CLI 3.5.0 local stack config (PostgreSQL 17)
-│   ├── migrations/
-│   │   └── 20261209095000_init_core_schema.sql   # Applied Migration 001: tables, triggers, RPCs, grants, RLS & assertions
-│   ├── verification/
-│   │   └── 001_post_migration_audit.sql          # 10-query read-only exact-signature, privilege, trigger & constraint audit
-│   └── tests/                                    # Isolated local PG 17 security/RLS & multi-isolation concurrency suites
-├── backend/
-│   ├── src/
-│   │   ├── config/          # Environment loading, stateless Supabase clients, CORS policy
-│   │   ├── controllers/     # HTTP route controllers (health.controller.js)
-│   │   ├── middleware/      # requireAuth, requireActiveProfile, requireRestaurantRole, errorHandler, logging
-│   │   ├── routes/          # Express API router mounting (/api/health)
-│   │   ├── services/        # Business logic & health snapshot aggregation
-│   │   ├── sockets/         # Socket.IO server with JWT + tenant membership handshake auth
-│   │   ├── utils/           # AppError, asyncHandler, standardized API responses
-│   │   ├── app.js           # Express app assembly
-│   │   └── server.js        # HTTP + Socket.IO bootstrap & graceful shutdown
-│   ├── .env.example
-│   ├── nodemon.json
-│   └── package.json
-├── frontend/
-│   ├── public/
-│   │   └── favicon.svg
-│   ├── src/
-│   │   ├── assets/          # Brand mark SVG component
-│   │   ├── components/      # Reusable UI primitives, layout, and landing sections
-│   │   ├── context/         # Global AppContext (health telemetry & synchronous restaurant ID ref)
-│   │   ├── hooks/           # Custom React hooks (useHealthCheck)
-│   │   ├── layouts/         # MainLayout wrapper (Navbar, Outlet, Footer)
-│   │   ├── pages/           # Route-level pages (HomePage, NotFoundPage)
-│   │   ├── services/        # supabaseClient, Axios apiClient (Bearer + X-Restaurant-Id), healthService
-│   │   ├── utils/           # Class-name & formatting helpers
-│   │   ├── App.jsx          # Router and provider setup
-│   │   ├── main.jsx         # React DOM mount
-│   │   └── index.css        # Tailwind CSS entry & base styles
-│   ├── .env.example
-│   ├── tailwind.config.js
-│   ├── postcss.config.js
-│   ├── vite.config.js
-│   └── package.json
-├── docs/
-│   ├── architecture.md      # System architecture, JWT pass-through & RLS design
-│   ├── database-schema.md   # Supabase PostgreSQL tables, constraints, triggers & RLS policies
-│   └── api-documentation.md # REST, /api/health & PostgreSQL error contracts
-├── package.json
-└── README.md
-```
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js `>= 20.x` (tested on Node `v22.x`)
-- npm `>= 10.x`
-- A Supabase project (Free tier supported; optional for running the local dev server in `not_configured` mode)
-
-### 1. Install Dependencies
-
-From the repository root:
+**Prerequisites:** Node.js ≥ 20, npm ≥ 10, and (optionally) a Supabase project. The API boots gracefully without one.
 
 ```bash
+# 1. Install everything
 npm run install:all
-```
 
-### 2. Configure Environment Variables
-
-Copy the example files and supply your Supabase project URL and **Publishable** key (never commit `.env` files, and never expose a secret key to the frontend):
-
-```bash
-# Backend
-cp backend/.env.example backend/.env
-
-# Frontend
+# 2. Configure (never commit .env files)
+cp backend/.env.example  backend/.env
 cp frontend/.env.example frontend/.env
+
+# 3. Run
+npm run dev:backend     # http://localhost:5000/api/health
+npm run dev:frontend    # http://localhost:5173
 ```
 
-Key backend variables (`backend/.env`):
+<details>
+<summary><b>Environment variables</b></summary>
 
-| Variable | Visibility | Description |
-| --- | --- | --- |
-| `NODE_ENV` | Server config | Runtime environment (`development` / `production`) |
-| `PORT` | Server config | Express server port (`5000`) |
-| `SUPABASE_URL` | Public / config | Supabase project URL (`https://<project-ref>.supabase.co`) |
-| `SUPABASE_PUBLISHABLE_KEY` | Public / config | Supabase publishable key used for stateless JWT verification and per-request user-scoped RLS clients |
-| `CORS_ORIGINS` | Server config | Comma-separated allowed frontend origins (`http://localhost:5173`) |
-| `APP_NAME` / `APP_VERSION` | Server config | Service display metadata |
+<br/>
 
-> **Security Note:** `SUPABASE_SECRET_KEY` is intentionally **not** required in Migration 001 (it bypasses RLS and is reserved strictly for future audited server-only workflows).
+**Backend (`backend/.env`)**
 
-Key frontend variables (`frontend/.env`):
+| Variable | Description |
+| --- | --- |
+| `NODE_ENV`, `PORT` | Runtime environment and Express port (`5000`) |
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_PUBLISHABLE_KEY` | Publishable key for JWT verification and per-request RLS clients |
+| `CORS_ORIGINS` | Comma-separated allowed frontend origins |
 
-| Variable | Visibility | Description |
-| --- | --- | --- |
-| `VITE_API_BASE_URL` | Public | Base URL used by Axios (`http://localhost:5000/api`) |
-| `VITE_API_PROXY_TARGET` | Dev-only | Local Vite proxy target (`http://localhost:5000`) |
-| `VITE_SUPABASE_URL` | Public | Supabase project URL |
-| `VITE_SUPABASE_PUBLISHABLE_KEY` | Public | Supabase publishable key for React Auth (never use a secret key in `VITE_*`) |
+**Frontend (`frontend/.env`)**
 
-### 3. Apply Database Migration (Separate Step)
+| Variable | Description |
+| --- | --- |
+| `VITE_API_BASE_URL` | Axios base URL (`http://localhost:5000/api`) |
+| `VITE_SUPABASE_URL` | Supabase project URL |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Publishable key (never put a secret key in `VITE_*`) |
 
-Migration `001` ([supabase/migrations/20261209095000_init_core_schema.sql](supabase/migrations/20261209095000_init_core_schema.sql)) is a one-time forward migration intended to be applied once via Supabase CLI (`supabase db push`) and verified with [supabase/verification/001_post_migration_audit.sql](supabase/verification/001_post_migration_audit.sql).
+> A Supabase **secret key bypasses RLS** and must never reach the frontend or Git.
 
-### 4. Run in Development
+</details>
 
-```bash
-# Terminal 1 — Backend API (with Nodemon auto-reload)
-npm run dev:backend
+<details>
+<summary><b>Database migrations</b></summary>
 
-# Terminal 2 — Frontend Vite Dev Server
-npm run dev:frontend
-```
+<br/>
 
-- Frontend: `http://localhost:5173`
-- Backend Health Check: `http://localhost:5000/api/health`
+| # | Migration | Status |
+| :---: | --- | --- |
+| 001 | `init_core_schema` — profiles, restaurants, members, RLS, triggers, RPCs | ✅ Applied &amp; immutable |
+| 002 | `onboarding_quotas_idempotency` — quotas, idempotent onboarding | ✅ Applied &amp; immutable |
+| 003 | `staff_invitations_and_permissions` — invitations, hierarchy, audit log | ✅ Applied &amp; immutable |
+| 004 | `owner_dashboard_and_settings` — `settings_version`, dashboard &amp; settings RPCs | ⏳ Verified locally, pending hosted deployment |
+
+Apply with the pinned CLI: `npx supabase@3.5.0 db push` (dry-run first with `--dry-run`).
+
+</details>
 
 ---
 
-### 5. Running Tests
+## ✦ Testing
 
 ```bash
-# Offline mocked unit/regression tests (safe to run without Supabase)
-npm --prefix backend test
-npm --prefix frontend test
+npm --prefix backend  test                    # 23 offline unit/regression tests
+npm --prefix frontend test                    # 29 mounted lifecycle tests
+npm --prefix frontend run build               # production build
 
-# Real local Supabase integration tests (requires isolated local Supabase PG 17 stack;
-# strictly refuses hosted URLs)
-# Set LOCAL_SUPABASE_URL, LOCAL_SUPABASE_PUBLISHABLE_KEY, and LOCAL_DATABASE_URL first
-npm --prefix backend run test:integration
+# Against a disposable LOCAL Supabase stack only (hosted URLs are refused):
+npm --prefix backend  run test:integration
 npm --prefix frontend run test:integration
 ```
 
----
-
-## Documentation
-
-- [System Architecture](docs/architecture.md)
-- [Database Schema Design](docs/database-schema.md)
-- [API Documentation](docs/api-documentation.md)
-- [Security Architecture & Real-Time Requirements](docs/security.md)
+Database suites live in [`supabase/tests/`](supabase/tests) and read-only audits in [`supabase/verification/`](supabase/verification).
 
 ---
 
-## Verification & Implementation Status (End of Phase 1)
+## ✦ Repository Map
 
-| Layer / Scope | Verification Mode | Current Status |
-| --- | --- | --- |
-| **Migration 001 DDL, Grants, RLS, Triggers, Constraints** | Hosted read-only audit (`amwjxkvvnraoynzkyfta`, 10 queries, 0 FAIL) + local PG 17 `T1–T11`, `C1–C9` (3× runs), rollback test | **Implemented & Verified** |
-| **Express Auth, Active Profile, Role/Inactive-Venue Middleware & Error Handler** | Mocked (`backend/tests/*.test.js`, 12/12) + real local Supabase integration (`backend/tests/integration/`, 3/3) | **Implemented & Verified** |
-| **Socket.IO Handshake Auth & Role Room Isolation** | Mocked (`sockets.test.js`) + real local Supabase JWT integration (`I3`) | **Handshake Implemented & Verified** *(post-handshake revocation deferred to Phases 8–10)* |
-| **React Supabase Client, Axios Interceptors, Cross-Origin Guard & Health UI** | Mocked/SSR (`frontend/tests/*.test.js`, 3/3) + real local Supabase integration (`F1`) + live Chrome audit (Desktop `1440×900`, Tablet `768×1024`, Mobile `390×844`) + Vite build | **Implemented & Verified** |
-| **DB-Layer Onboarding Quotas, Staff Invitations & Auth/Onboarding UI** | Designed & documented in `docs/security.md` | **Deferred to Phase 2** |
+```text
+SmartServe/
+├── supabase/      migrations · verification audits · SQL & concurrency tests
+├── backend/       Express API: config · controllers · middleware · routes · services · sockets
+├── frontend/      React app: components · pages · layouts · context · services · utils
+├── design/        Blender .blend masters for the 3D artwork
+└── docs/          architecture · database schema · API · security · creative assets
+```
+
+📚 **Docs:** [Architecture](docs/architecture.md) · [Database Schema](docs/database-schema.md) · [API](docs/api-documentation.md) · [Security](docs/security.md) · [Creative Assets](docs/creative-assets.md)
 
 ---
 
-## Roadmap (15-Phase SmartServe V2.0 Blueprint)
+## ✦ Roadmap
 
-1. **Phase 1 (Complete):** Monorepo foundation, Supabase PostgreSQL Migration `001`, RLS/triggers/RPCs, Express JWT + RBAC middleware, Socket.IO handshake auth, React Supabase/Axios plumbing, landing/health UI, local & hosted verification.
-2. **Phase 2 (Next):** Authentication (register, login, logout, email confirmation, password reset), atomic restaurant onboarding + DB-layer abuse/quota controls, workspace switching, and staff invitation & profile provisioning foundation.
-3. **Phase 3:** Restaurant profile, settings, tax/currency/timezone configuration, and multi-restaurant owner management.
-4. **Phase 4:** Menu categories, menu items, availability toggles, dietary tags, and pricing management.
-5. **Phase 5:** Restaurant tables, table status management, and signed QR code generation & printing.
-6. **Phase 6:** Guest QR landing, menu browsing, and Express-gated dining session validation.
-7. **Phase 7:** Guest cart, order placement, server-side pricing validation, and rate-limited order creation.
-8. **Phase 8:** Real-time Kitchen Display System (KDS) and preparation status transitions.
-9. **Phase 9:** Waiter floor console, table assistance requests, and service request workflows.
-10. **Phase 10:** Live customer order tracking and mandatory Socket.IO post-handshake token/revocation/role reconciliation.
-11. **Phase 11:** Consolidated dining-session billing, tax calculations, and receipt summaries.
-12. **Phase 12:** Inventory tracking, stock alerts, and menu-item linkage.
-13. **Phase 13:** Owner operational analytics, sales summaries, and item performance dashboards.
-14. **Phase 14:** End-to-end security hardening, load/performance testing, and accessibility QA.
-15. **Phase 15:** Production deployment, CI/CD migration pipelines, backups, and observability.
+```text
+ ✅ Phase 1   Infrastructure, Supabase schema, RLS, JWT + RBAC, Socket.IO handshake
+ ✅ Phase 2   Authentication · restaurant onboarding · workspaces · staff invitations
+ ✅ Phase 3   Owner dashboard · restaurant settings · Blender-rendered visuals
+ ⏳ Phase 4   Menu categories, items, availability, pricing
+ ░░ Phase 5   Tables &amp; signed QR codes
+ ░░ Phase 6   Guest QR landing &amp; menu browsing
+ ░░ Phase 7   Cart, ordering, server-side pricing
+ ░░ Phase 8   Kitchen Display System (real-time)
+ ░░ Phase 9   Waiter console &amp; service requests
+ ░░ Phase 10  Live order tracking &amp; Socket.IO revalidation
+ ░░ Phase 11  Billing, tax &amp; receipts
+ ░░ Phase 12  Inventory &amp; stock alerts
+ ░░ Phase 13  Owner analytics
+ ░░ Phase 14  Security hardening, load &amp; accessibility QA
+ ░░ Phase 15  Production deployment, CI/CD, observability
+```
+
+---
+
+<div align="center">
+
+<sub>Built with warm stone, walnut, brass &amp; terracotta — **SmartServe** · Hospitality, engineered.</sub>
+
+</div>
