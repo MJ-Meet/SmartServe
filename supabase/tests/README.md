@@ -1,73 +1,102 @@
-# SmartServe — Stage 4B Isolated Database Security & Concurrency Tests
+<div align="center">
 
-These tests validate `supabase/migrations/20261209095000_init_core_schema.sql` against an **isolated local PostgreSQL 17 / Supabase CLI database instance**.
+<img src="../../docs/assets/brand-cloche.webp" alt="SmartServe terracotta cloche emblem" width="110" />
 
-> **CRITICAL SAFETY RULE:** Never run these scripts against a production database or the shared hosted Supabase project (`amwjxkvvnraoynzkyfta`).
+# ✦ Database Security &amp; Concurrency Suites
 
----
+### *Isolated local PostgreSQL 17 verification across Migrations 001–004.*
 
-## Included Test Suites
+[🏠 Home](../../README.md) · [Architecture](../../docs/architecture.md) · [Database Schema](../../docs/database-schema.md) · [Security](../../docs/security.md)
 
-1. **`supabase/verification/001_post_migration_audit.sql`**
-   Read-only catalog audit verifying:
-   - All 15 exact function signatures (`to_regprocedure()`), `postgres` ownership, `SECURITY DEFINER`/`INVOKER` flags, empty `search_path`, `PUBLIC` (`aclexplode`), `anon`, and `authenticated` `EXECUTE` privileges.
-   - Zero stray `SECURITY DEFINER` functions or unexpected overloads in `public`.
-   - RLS enabled on all 3 core tables (`restaurants`, `profiles`, `restaurant_members`).
-   - All 7 expected RLS policies (commands, roles, permissive) and zero unexpected policies.
-   - Table-level & column-level least-privilege grants (confirming `restaurant_members` `INSERT` is restricted to `restaurant_id, user_id, role, is_active` and excludes `id, created_at, updated_at`).
-   - All 8 expected triggers (including `AFTER UPDATE OR DELETE` on `trg_30_restaurant_members_last_owner`) with `tgenabled = 'O'`.
-   - Core PKs, FKs (`ON DELETE CASCADE`), uniqueness constraints, and partial indexes.
+<br/>
 
-2. **`supabase/tests/001_security_and_rls.sql`**
-   Transactional (`BEGIN; ... ROLLBACK;`) SQL security suite testing:
-   - Anonymous (`anon`) denial across all tables & RPCs.
-   - Unconfirmed, banned, and deactivated account onboarding denial.
-   - Atomic onboarding success, duplicate slug `23505`, and atomic rollback without orphaned profiles.
-   - Column-level `INSERT`/`UPDATE` privilege denial on system-managed fields (`id`, `created_at`, `updated_at`, `profiles.is_active`).
-   - Owner & manager role hierarchy, manager privilege escalation denial, direct self-update denial.
-   - Kitchen/waiter privacy (`profiles.phone` hidden; non-PII `get_restaurant_coworkers()` allowed).
-   - Cross-restaurant isolation and elimination of restaurant existence oracles in `leave_restaurant()`.
-   - Single-row AND multi-row last-active-owner enforcement across active and inactive restaurants.
-   - Profile deactivation and `auth.users` cascade deletion protection while active memberships exist.
-   - Clean administrative restaurant deletion cascade.
+![Postgres](https://img.shields.io/badge/TARGET-LOCAL_PG_17_ONLY-C85A32?style=for-the-badge&labelColor=1A1714)
+![Audit](https://img.shields.io/badge/CURRENT_AUDIT-87_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
+![Concurrency](https://img.shields.io/badge/ISOLATION-RC_·_RR_·_SERIALIZABLE-5A3D2B?style=for-the-badge&labelColor=1A1714)
 
-3. **`supabase/tests/001_concurrency.test.mjs`**
-   Multi-connection Node.js `node:test` + `psql` runner testing true parallel database sessions under both `READ COMMITTED` and `REPEATABLE READ`:
-   - `C1`/`C2`: Concurrent dual-owner `leave_restaurant()` (`READ COMMITTED` and `REPEATABLE READ`).
-   - `C3`: Concurrent direct owner demotion vs `leave_restaurant()`.
-   - `C4`/`C5`: Concurrent profile deactivation vs staff appointment (`READ COMMITTED` and `REPEATABLE READ`).
-   - `C6`: Concurrent admin `DELETE FROM public.restaurants` vs `leave_restaurant()`.
-
-   Includes a mandatory startup guard refusing any `LOCAL_DATABASE_URL` that does not target `localhost` / `127.0.0.1` / `::1` or mentions `.supabase.co`, `.supabase.com`, or `amwjxkvvnraoynzkyfta`.
+</div>
 
 ---
 
-## Stage 4B Execution Procedure (Requires Separate Stage 4B Approval)
+> 🛑 **CRITICAL SAFETY RULE:** Never run test suites against a production database or the shared hosted Supabase project (`amwjxkvvnraoynzkyfta`). All `.test.mjs` runners include a mandatory loopback guard refusing any `LOCAL_DATABASE_URL` containing `.supabase.co`, `.supabase.com`, or `amwjxkvvnraoynzkyfta`.
 
-1. Start an isolated local Supabase stack (Docker Desktop required):
-   ```bash
-   npx --yes supabase@3.5.0 start
-   ```
-   (Verify `supabase/migrations/20261209095000_init_core_schema.sql` applies cleanly in a single transaction.)
+---
 
-2. Export the local loopback PostgreSQL URL printed by `supabase status` (typically port `54322`):
-   ```powershell
-   $env:LOCAL_DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
-   ```
+## ✦ Suite Matrix (Migrations 001–004)
 
-3. Run the read-only catalog audit (every check row must report `PASS`; stray/overload queries must return `0` rows):
-   ```powershell
-   psql $env:LOCAL_DATABASE_URL -v ON_ERROR_STOP=1 -f supabase/verification/001_post_migration_audit.sql
-   ```
+| Migration | Read-Only Catalog Audit | Transactional Security SQL | Multi-Connection Concurrency Runner |
+| :---: | --- | --- | --- |
+| `001` | [`001_post_migration_audit.sql`](../verification/001_post_migration_audit.sql) | [`001_security_and_rls.sql`](001_security_and_rls.sql) | [`001_concurrency.test.mjs`](001_concurrency.test.mjs) |
+| `002` | [`002_post_migration_audit.sql`](../verification/002_post_migration_audit.sql) | [`002_onboarding_security.sql`](002_onboarding_security.sql) | [`002_onboarding_concurrency.test.mjs`](002_onboarding_concurrency.test.mjs) |
+| `003` | [`003_post_migration_audit.sql`](../verification/003_post_migration_audit.sql) | [`003_staff_security.sql`](003_staff_security.sql) | [`003_concurrency.test.mjs`](003_concurrency.test.mjs) |
+| `004` | [`004_post_migration_audit.sql`](../verification/004_post_migration_audit.sql) *(87 checks)* | [`004_dashboard_and_settings_security.sql`](004_dashboard_and_settings_security.sql) | [`004_settings_concurrency.test.mjs`](004_settings_concurrency.test.mjs) |
 
-4. Run the transactional security & RLS suite:
-   ```powershell
-   psql $env:LOCAL_DATABASE_URL -v ON_ERROR_STOP=1 -f supabase/tests/001_security_and_rls.sql
-   ```
+---
 
-5. Run the multi-connection concurrency suite:
-   ```powershell
-   node --test supabase/tests/001_concurrency.test.mjs
-   ```
+## ✦ What Each Layer Verifies
 
-6. Test migration rollback safety on an induced failure (e.g., against a disposable local test database where the pre-commit assertion fails, confirming zero partial tables/functions/migration-history rows remain).
+<details open>
+<summary><b>1 · Read-Only Catalog Audits (<code>supabase/verification/001..004</code>)</b></summary>
+
+<br/>
+
+- Exact `to_regprocedure()` signature matching across all `31` public functions, `postgres` ownership, `SECURITY DEFINER`/`INVOKER`, `search_path = ""`, `PUBLIC` ACL absence (`aclexplode`), and `anon`/`authenticated` `EXECUTE` grants.
+- Zero stray `SECURITY DEFINER` functions, zero unexpected overloads (including legacy 15-arg `onboard_restaurant_owner` / `update_restaurant_settings` absence).
+- RLS enablement &amp; force flags on all `11` tables, exact `4` active RLS policies &amp; expressions, zero direct mutations on `restaurants` / `restaurant_members` / 8 internal tables.
+- All `13` enabled `'O'` triggers, PKs, FKs, unique indexes, check constraints (`settings_version`, `restaurant_staff_audit_logs_action_check`), and M002/M003 policy defaults.
+
+</details>
+
+<details>
+<summary><b>2 · Transactional RLS &amp; RPC Security SQL (<code>BEGIN; ... ROLLBACK;</code>)</b></summary>
+
+<br/>
+
+- **`001`:** Anonymous denial, unconfirmed/banned/deactivated denial, column-grant restrictions, manager/waiter/kitchen privacy (`profiles.phone` hidden), multi-row last-active-owner invariant, profile &amp; `auth.users` cascade guard.
+- **`002`:** Unconfirmed/suspended quota protection, duplicate slug handling, idempotency replay authorization, rollback zero-quota guarantee.
+- **`003`:** Authoritative `assert_eligible_auth_account` across all 8 staff RPCs, SHA-256 token verification, expired/revoked/replaced invitation errors, owner/manager hierarchy, cross-tenant denial.
+- **`004`:** Owner/Manager summary visibility, Kitchen/Waiter `403`, owner-only settings RPC, `settings_version` conflict detection, timezone/`currency`/tax validation, direct `restaurants` `UPDATE` denial.
+
+</details>
+
+<details>
+<summary><b>3 · Parallel Multi-Connection Concurrency Runners (<code>.test.mjs</code>)</b></summary>
+
+<br/>
+
+Executes true parallel PostgreSQL sessions via `psql` across `READ COMMITTED`, `REPEATABLE READ`, and `SERIALIZABLE`:
+- Concurrent dual-owner `leave_restaurant()` and direct owner demotion vs departure (`C1`–`C6`).
+- Concurrent onboarding quota exhaustion &amp; same-request idempotency races.
+- Concurrent invitation acceptance, quota exhaustion, and revoke-vs-accept races.
+- Concurrent settings updates (`S1`–`S3`), owner vs non-owner updates, and conflict serialization cleanly isolated from `updated_at` locks.
+
+</details>
+
+---
+
+## ✦ Running Against Disposable Local Supabase
+
+```powershell
+# 1. Start an isolated disposable local Supabase PG 17 stack (Docker Desktop required)
+npx --yes supabase@3.5.0 start
+
+# 2. Export the loopback PostgreSQL connection printed by `supabase status`
+$env:LOCAL_DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+# 3. Run the current complete schema audit (87 PASS / 0 FAIL)
+psql $env:LOCAL_DATABASE_URL -v ON_ERROR_STOP=1 -f supabase/verification/004_post_migration_audit.sql
+
+# 4. Run transactional SQL security suites
+psql $env:LOCAL_DATABASE_URL -v ON_ERROR_STOP=1 -f supabase/tests/004_dashboard_and_settings_security.sql
+
+# 5. Run multi-connection concurrency tests
+node --test supabase/tests/004_settings_concurrency.test.mjs
+```
+
+---
+
+<div align="center">
+
+<sub>Built with warm stone, walnut, brass &amp; terracotta — **SmartServe** · Hospitality, engineered.</sub>
+
+</div>
