@@ -2795,12 +2795,15 @@ ALTER FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, uuid, integer, 
 REVOKE ALL ON FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, uuid, integer, integer, integer, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, uuid, integer, integer, integer, text) TO service_role;
 
+DROP FUNCTION IF EXISTS public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer);
+
 CREATE OR REPLACE FUNCTION public.commit_menu_item_media_attachment(
   p_restaurant_id uuid,
   p_item_id uuid,
   p_media_id uuid,
   p_actor_user_id uuid,
-  p_expected_item_version integer
+  p_expected_item_version integer,
+  p_verified_sha256 text
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2893,6 +2896,14 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'STORAGE_OBJECT_MISMATCH';
   END IF;
 
+  IF p_verified_sha256 IS NULL
+    OR btrim(p_verified_sha256) !~ '^[0-9a-fA-F]{64}$'
+    OR lower(btrim(p_verified_sha256)) IS DISTINCT FROM v_media.content_sha256
+  THEN
+    RAISE EXCEPTION 'Stored image digest does not match verified upload checksum'
+      USING ERRCODE = 'P0001', HINT = 'STORAGE_OBJECT_MISMATCH';
+  END IF;
+
   -- Mark previous primary media (if any) as deletion_pending without deleting yet
   IF v_item.primary_media_id IS NOT NULL AND v_item.primary_media_id <> v_media.id THEN
     SELECT *
@@ -2944,9 +2955,9 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer) TO service_role;
+ALTER FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer, text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer, text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.detach_menu_item_media(
   p_restaurant_id uuid,

@@ -202,7 +202,76 @@ export const uploadAndAttachMenuItemImage = async ({
     );
   }
 
-  // 3. Atomically verify storage.objects existence & metadata, attach new media,
+  // 2b. Read back the stored bytes from Storage and compare SHA-256 + byte length
+  //     against optimized.sha256 before committing attachment. This verifies stored
+  //     bytes at commit time (proving Storage returned identical bytes to what sharp
+  //     produced) without ever leaving corrupted/unverified objects marked attached.
+  const cleanupUnverifiedObject = async (failureReason) => {
+    let removeOk = false;
+    try {
+      const { error: cleanupRemoveErr } = await publisher.storage
+        .from(MENU_IMAGES_BUCKET)
+        .remove([objectPath]);
+      removeOk = !cleanupRemoveErr;
+    } catch {
+      removeOk = false;
+    }
+
+    await safeMarkCleanupState(publisher, {
+      p_restaurant_id: restaurantId,
+      p_media_id: mediaId,
+      p_new_status: removeOk ? 'deleted' : 'failed',
+      p_failure_reason: failureReason,
+    });
+  };
+
+  let storedBuffer;
+  try {
+    const { data: downloadedBlob, error: downloadErr } = await publisher.storage
+      .from(MENU_IMAGES_BUCKET)
+      .download(objectPath);
+
+    if (downloadErr || !downloadedBlob) {
+      await cleanupUnverifiedObject(downloadErr?.message || 'Stored object read-back returned empty');
+      throw new AppError(
+        'Uploaded image could not be read back from storage for verification. Your existing menu item was not altered.',
+        502,
+        'STORAGE_VERIFICATION_FAILED'
+      );
+    }
+
+    if (Buffer.isBuffer(downloadedBlob)) {
+      storedBuffer = downloadedBlob;
+    } else if (downloadedBlob instanceof Uint8Array) {
+      storedBuffer = Buffer.from(downloadedBlob);
+    } else if (typeof downloadedBlob.arrayBuffer === 'function') {
+      storedBuffer = Buffer.from(await downloadedBlob.arrayBuffer());
+    } else {
+      throw new Error('Unsupported Storage download payload type');
+    }
+  } catch (readErr) {
+    if (readErr instanceof AppError) throw readErr;
+    await cleanupUnverifiedObject(readErr?.message || 'Stored object read-back failed');
+    throw new AppError(
+      'Uploaded image could not be verified after storage write. Your existing menu item was not altered.',
+      502,
+      'STORAGE_VERIFICATION_FAILED'
+    );
+  }
+
+  const storedSha256 = createHash('sha256').update(storedBuffer).digest('hex');
+  if (storedBuffer.length !== optimized.byteSize || storedSha256 !== optimized.sha256) {
+    await cleanupUnverifiedObject(
+      `Stored object digest mismatch (expected ${optimized.sha256}, got ${storedSha256})`
+    );
+    throw new AppError(
+      'Stored image integrity check failed. Your existing menu item was not altered.',
+      502,
+      'STORAGE_INTEGRITY_MISMATCH'
+    );
+  }
+
+  // 3. Atomically verify storage.objects metadata + p_verified_sha256, attach new media,
   //    and mark any previous primary image as deletion_pending
   let attachment;
   try {
@@ -214,21 +283,14 @@ export const uploadAndAttachMenuItemImage = async ({
         p_media_id: mediaId,
         p_actor_user_id: actorUserId,
         p_expected_item_version: expectedItemVersion,
+        p_verified_sha256: storedSha256,
       }
     );
     if (attachErr) throw attachErr;
     attachment = attachData;
   } catch (err) {
     // Roll back uploaded orphan object safely if attachment fails (e.g., version conflict)
-    const { error: rollbackRemoveErr } = await publisher.storage
-      .from(MENU_IMAGES_BUCKET)
-      .remove([objectPath]);
-    await safeMarkCleanupState(publisher, {
-      p_restaurant_id: restaurantId,
-      p_media_id: mediaId,
-      p_new_status: rollbackRemoveErr ? 'failed' : 'deleted',
-      p_failure_reason: err?.message || 'Attachment rejected after upload',
-    });
+    await cleanupUnverifiedObject(err?.message || 'Attachment rejected after upload');
     throw err;
   }
 

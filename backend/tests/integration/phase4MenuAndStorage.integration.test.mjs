@@ -27,9 +27,10 @@ const assertLocalUrl = (label, raw) => {
 };
 
 const runLocalPsql = async (sql) => {
-  await execFileAsync('psql', [LOCAL_DB_URL, '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c', sql], {
+  const { stdout } = await execFileAsync('psql', [LOCAL_DB_URL, '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c', sql], {
     timeout: 15000,
   });
+  return stdout.trim();
 };
 
 let server;
@@ -63,10 +64,12 @@ test.before(async () => {
   assertLocalUrl('LOCAL_SUPABASE_URL', LOCAL_SUPABASE_URL);
   assertLocalUrl('LOCAL_DATABASE_URL', LOCAL_DB_URL);
   assert.ok(LOCAL_PUBLISHABLE_KEY, 'LOCAL_SUPABASE_PUBLISHABLE_KEY is required');
+  assert.ok(LOCAL_SECRET_KEY, 'LOCAL_SUPABASE_SECRET_KEY is required');
 
   process.env.NODE_ENV = 'test';
   process.env.SUPABASE_URL = LOCAL_SUPABASE_URL;
   process.env.SUPABASE_PUBLISHABLE_KEY = LOCAL_PUBLISHABLE_KEY;
+  process.env.SUPABASE_SECRET_KEY = LOCAL_SECRET_KEY;
   process.env.CORS_ORIGINS = 'http://localhost:5173';
 
   appModule = await import('../../src/app.js');
@@ -90,6 +93,7 @@ test('P4-E2E: Menu CRUD, Variants, Modifiers, Real Storage Upload/Replace/ACL, R
   const ownerA = await createLocalAuthUser('p4-own-a', 'Phase4 Owner A');
   const managerA = await createLocalAuthUser('p4-mgr-a', 'Phase4 Manager A');
   const kitchenA = await createLocalAuthUser('p4-kit-a', 'Phase4 Kitchen A');
+  const waiterA = await createLocalAuthUser('p4-wtr-a', 'Phase4 Waiter A');
   const ownerB = await createLocalAuthUser('p4-own-b', 'Phase4 Owner B');
 
   // 1. Onboard Venue A & Venue B
@@ -129,8 +133,8 @@ test('P4-E2E: Menu CRUD, Variants, Modifiers, Real Storage Upload/Replace/ACL, R
   const restBId = onboardB.data.restaurant.id;
   createdRestIds.push(restBId);
 
-  // Invite & accept Manager A + Kitchen A
-  for (const [staff, role] of [[managerA, 'manager'], [kitchenA, 'kitchen']]) {
+  // Invite & accept Manager A + Kitchen A + Waiter A
+  for (const [staff, role] of [[managerA, 'manager'], [kitchenA, 'kitchen'], [waiterA, 'waiter']]) {
     const inv = await (
       await fetch(`${baseUrl}/api/restaurants/invitations`, {
         method: 'POST',
@@ -414,4 +418,63 @@ test('P4-E2E: Menu CRUD, Variants, Modifiers, Real Storage Upload/Replace/ACL, R
   });
   const kitchenDirect = await kitchenClient.from('menu_items').select('id').eq('restaurant_id', restAId);
   assert.equal(kitchenDirect.data?.length ?? 0, 0);
+
+  // 10i. Negative authorization & cross-tenant attempts against media upload & detach routes
+  const latestVer = verAfterAvail + 1;
+  for (const deniedStaff of [kitchenA, waiterA]) {
+    const deniedForm = new FormData();
+    deniedForm.append('image', new Blob([validPng], { type: 'image/png' }), 'denied.png');
+    deniedForm.append('version', String(latestVer));
+    const postDenied = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${deniedStaff.token}`, 'X-Restaurant-Id': restAId },
+      body: deniedForm,
+    });
+    assert.equal(postDenied.status, 403);
+
+    const delDenied = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image?version=${latestVer}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${deniedStaff.token}`, 'X-Restaurant-Id': restAId },
+    });
+    assert.equal(delDenied.status, 403);
+  }
+
+  // Owner B using Restaurant B header against Restaurant A's item -> 404 (cross-tenant resource check)
+  const crossOwnerFormB = new FormData();
+  crossOwnerFormB.append('image', new Blob([validPng], { type: 'image/png' }), 'cross.png');
+  crossOwnerFormB.append('version', String(latestVer));
+  const crossPostItem = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ownerB.token}`, 'X-Restaurant-Id': restBId },
+    body: crossOwnerFormB,
+  });
+  assert.equal(crossPostItem.status, 404);
+
+  const crossDelItem = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image?version=${latestVer}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${ownerB.token}`, 'X-Restaurant-Id': restBId },
+  });
+  assert.equal(crossDelItem.status, 404);
+
+  // Owner B impersonating X-Restaurant-Id of Venue A -> 403
+  const impersonateForm = new FormData();
+  impersonateForm.append('image', new Blob([validPng], { type: 'image/png' }), 'impersonate.png');
+  impersonateForm.append('version', String(latestVer));
+  const impersonatePost = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ownerB.token}`, 'X-Restaurant-Id': restAId },
+    body: impersonateForm,
+  });
+  assert.equal(impersonatePost.status, 403);
+
+  // Owner A deletes primary image -> object removed, item updated, quota drops cleanly to 0
+  const ownerDelRes = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image?version=${latestVer}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${ownerA.token}`, 'X-Restaurant-Id': restAId },
+  });
+  assert.equal(ownerDelRes.status, 200);
+  const quotaAfterDelete = await runLocalPsql(
+    `SELECT active_image_count || '|' || total_storage_bytes FROM public.restaurant_menu_storage_quotas WHERE restaurant_id = '${restAId}';`
+  );
+  assert.equal(quotaAfterDelete, '0|0', 'Deleting primary image must release Storage object and quota cleanly');
 });

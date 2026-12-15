@@ -207,7 +207,7 @@ All staff endpoints run via `req.supabase` under PostgreSQL RLS with zero servic
   - `GET /api/restaurants/menu/summary` · `GET /api/restaurants/menu/preview`
   - `GET/POST /api/restaurants/menu/categories` · `PATCH /api/restaurants/menu/categories/:categoryId` · `POST /api/restaurants/menu/categories/reorder` · `POST .../archive` · `POST .../restore`
   - `GET/POST /api/restaurants/menu/items` · `GET/PATCH /api/restaurants/menu/items/:itemId` · `PATCH .../availability` · `POST .../archive` · `POST .../restore` · `POST /api/restaurants/menu/items/bulk`
-  - `POST/DELETE /api/restaurants/menu/items/:itemId/image` (`multipart/form-data` field `image`, max `5 MB`, validated &amp; re-encoded to WebP `max 1200×900` via `sharp`, stored at `<restaurant_id>/<item_id>/<media_id>.webp` in private `menu-images` bucket via isolated `SUPABASE_SECRET_KEY` `createMediaPublisherClient()` + `service_role`-gated media lifecycle RPCs; signed `300s` read URLs issued via user-scoped `req.supabase`)
+  - `POST/DELETE /api/restaurants/menu/items/:itemId/image` (`multipart/form-data` field `image`, max `5 MB`, validated &amp; re-encoded to WebP `max 1200×900` via `sharp`, stored at `<restaurant_id>/<item_id>/<media_id>.webp` in private `menu-images` bucket via isolated `SUPABASE_SECRET_KEY` `createMediaPublisherClient()`, read back to verify stored SHA-256 digest before `p_verified_sha256` commit via `service_role`-gated lifecycle RPCs; signed `300s` read URLs issued via user-scoped `req.supabase`)
 - **Planned Operational APIs (Phases 5–13):**
   - **Phase 5 (Tables &amp; QR):** `/api/tables`, `/api/public/qr/:qrToken`
   - **Phases 6–9 (Orders &amp; Service):** `POST /api/public/qr/orders`, `/api/orders/kitchen`, `/api/public/qr/service-requests`

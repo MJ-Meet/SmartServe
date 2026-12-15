@@ -21,7 +21,7 @@
 ![Phase Status](https://img.shields.io/badge/PHASES_1--3-DEPLOYED_HOSTED-00E5FF?style=for-the-badge&labelColor=050816)
 ![Phase 4 Branch](https://img.shields.io/badge/PHASE_4-MENU_ENGINE_LOCAL_PASS-8B5CF6?style=for-the-badge&labelColor=050816)
 ![PostgreSQL 17](https://img.shields.io/badge/POSTGRESQL-17.12_RLS-2563EB?style=for-the-badge&labelColor=050816)
-![Security Audits](https://img.shields.io/badge/AUDITS-87_HOSTED_%2B_57_M005-00E5FF?style=for-the-badge&labelColor=050816)
+![Security Audits](https://img.shields.io/badge/AUDITS-87_HOSTED_%2B_88_M005-00E5FF?style=for-the-badge&labelColor=050816)
 ![Blender 3D](https://img.shields.io/badge/BLENDER_5.3.1-CYCLES_WEBP-8B5CF6?style=for-the-badge&labelColor=050816)
 
 <br/>
@@ -90,7 +90,7 @@ SmartServe operates like a unified spacecraft bridge for physical restaurants an
 
 | Schema Horizon | Cumulative Logic | Test Coverage | Media Sanitization |
 | :---: | :---: | :---: | :---: |
-| **`11` Hosted / `20` Local Tables** | **`31` Hosted / `44` Local Functions** | **`29` BE + `34` FE Unit Tests** | **`max 5 MB` · `1200×900` WebP** |
+| **`11` Hosted / `20` Local Tables** | **`31` Hosted / `55` Local Functions** | **`35` BE + `34` FE Unit Tests** | **`max 5 MB` · `1200×900` WebP** |
 | *M001–M004 deployed; +9 tables in M005* | *`postgres`-owned, `search_path = ""`* | *Plus `14` integration & `10` DB suites* | *Private `menu-images` · `300s` signed URL* |
 
 </div>
@@ -264,7 +264,7 @@ Tenant boundaries are enforced **inside PostgreSQL 17 itself** — not merely hi
 <br/>
 
 1. **Direct-Write Closure:** `PUBLIC`, `anon`, and `authenticated` have **zero** direct `INSERT`/`UPDATE`/`DELETE` privileges on `restaurants`, `restaurant_members`, `menu_*`, or internal quota/ledger/audit tables. All mutations flow through `postgres`-owned `SECURITY DEFINER` RPCs with `SET search_path = ""`.
-2. **Backend-Mediated Media Pipeline (`Phase 4.1`):** Client uploads (`≤ 5 MB`) arrive via `multer.memoryStorage()`, are re-encoded/stripped by `sharp` into `≤ 1200×900` `image/webp` bytes, SHA-256 digested, and published strictly by `createMediaPublisherClient()` inside [`menuMedia.service.js`](backend/src/services/menuMedia.service.js). Direct `storage.objects` client `INSERT`/`DELETE` policies are dropped; reads are gated to `'attached'` assets only (`300s` signed URLs).
+2. **Backend-Mediated Media Pipeline (`Phase 4.1 / 4.2`):** Client uploads (`≤ 5 MB`) arrive via `multer.memoryStorage()`, are re-encoded/stripped by `sharp` into `≤ 1200×900` `image/webp` bytes, SHA-256 digested, written by `createMediaPublisherClient()` inside [`menuMedia.service.js`](backend/src/services/menuMedia.service.js), read back from `menu-images` to confirm byte-length + SHA-256 integrity prior to `p_verified_sha256` attachment, and cleanly rolled back on mismatch (`STORAGE_INTEGRITY_MISMATCH`). Direct `storage.objects` client `INSERT`/`DELETE` policies are dropped; reads are gated to `'attached'` assets only (`300s` signed URLs). `SUPABASE_SECRET_KEY` is never bundled in `frontend/`, never read from request inputs, and isolated strictly to `menuMedia.service.js`.
 3. **Session-Bound Client Transport:** [`apiClient.js`](frontend/src/services/apiClient.js) synchronously binds `{ userId, sessionId, restaurantId }` when requests initiate and validates JWT `sub` / `session_id` before attaching `X-Restaurant-Id`, blocking cross-account (`A -> B`) and same-account (`S1 -> S2`) race leaks.
 4. **Cross-Tenant Composite Foreign Keys:** Menu items, variants, modifier groups, options, and media share composite `(restaurant_id, ...)` foreign keys preventing cross-restaurant item or asset linking at the storage engine level.
 5. **Documented Socket.IO Boundary:** [`backend/src/sockets/index.js`](backend/src/sockets/index.js) validates JWT + profile + active membership at connection handshake only (zero private telemetry events emitted yet); continuous post-handshake revalidation and revocation eviction remain mandatory prior to Phases 8–10.
@@ -285,7 +285,7 @@ Migrations are **immutable once deployed** and tracked through pinned SHA-256 di
 | [`002`](supabase/migrations/20261210103000_onboarding_quotas_idempotency.sql) | Hardened 16-arg `onboard_restaurant_owner`, creation ledger, `3` lifetime / `2` rolling quotas, idempotency replay | `002` Audit + `002` Concurrency | `DEPLOYED · IMMUTABLE` |
 | [`003`](supabase/migrations/20261213120000_staff_invitations_and_permissions.sql) | `restaurant_invitations` (SHA-256 256-bit tokens), hierarchy RPCs, audit logs, closes direct `restaurant_members` writes | `003` Audit + `003` Concurrency | `DEPLOYED · IMMUTABLE` |
 | [`004`](supabase/migrations/20261214100000_owner_dashboard_and_settings.sql) | `settings_version` concurrency column, `get_restaurant_dashboard_summary`, `update_restaurant_settings`, closes direct `restaurants` writes | `004` Audit (`87/87 PASS`) + `004` Concurrency | `DEPLOYED · IMMUTABLE` |
-| [`005`](supabase/migrations/20261215100000_menu_management_and_storage.sql) | `menu_categories/items/variants/modifiers/media` (`+9` tables), `menu_currency_lock_version`, `menu-images` bucket (`5 MB` WebP), quotas, `service_role` media RPCs | `005` Audit (`57/57 PASS`) + `M005-C1..C8` (`8/8 PASS`) | `PENDING · LOCAL VERIFIED` |
+| [`005`](supabase/migrations/20261215100000_menu_management_and_storage.sql) | `menu_categories/items/variants/modifiers/media` (`+9` tables), `menu_currency_lock_version`, `menu-images` bucket (`5 MB` WebP), quotas, `service_role` media RPCs (`p_verified_sha256`) | `005` Audit (`88/88 PASS`, `55` funcs) + `005_audit_negative` + `M005-C1..C8` (`8/8 PASS`) | `PENDING · LOCAL VERIFIED` |
 
 <details>
 <summary><b>▸ Inspect Pinned SHA-256 Migration Checksums</b></summary>
@@ -297,7 +297,7 @@ Migrations are **immutable once deployed** and tracked through pinned SHA-256 di
 20261210103000_onboarding_quotas_idempotency.sql     70A0524F0D00528F5D199C94EBB9188D2115886AABB59BE868AC16D3521F8932
 20261213120000_staff_invitations_and_permissions.sql 1F5F615F06FE158B584F98839C15913EC0508EF5C62959CAE8338DC42B08DE6C
 20261214100000_owner_dashboard_and_settings.sql      667C6D8877E25FD6B0F508FE02F22E06FC35B1A304E143DF812D94809CC5153A
-20261215100000_menu_management_and_storage.sql       63225D2D5A76C9A90312F983126EA2FE256A4CFC4633169E1876C9A1691B5A63
+20261215100000_menu_management_and_storage.sql       5581BC0C4638EB88EDAFDC54D1607B9E78241E1A51C1DBD7BE40E3DB95B3E35E
 ```
 
 </details>
@@ -390,7 +390,7 @@ npm run dev:frontend    # http://localhost:5173
 | --- | --- | --- |
 | **Backend (`backend/.env`)** | `NODE_ENV`, `PORT`, `CORS_ORIGINS` | Runtime mode, API port (`5000`), and comma-separated allowed browser origins (`http://localhost:5173`) |
 | **Backend (`backend/.env`)** | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Project URL and publishable key for JWT verification + user-scoped RLS clients |
-| **Backend (`backend/.env`)** | `SUPABASE_SECRET_KEY` | *Server-only* — isolated solely to [`menuMedia.service.js`](backend/src/services/menuMedia.service.js) for verified WebP publication (`menu-images`) |
+| **Backend (`backend/.env`)** | `SUPABASE_SECRET_KEY` | *Project-wide `service_role` credential* — bypasses RLS; isolated strictly to [`menuMedia.service.js`](backend/src/services/menuMedia.service.js) after RBAC &amp; `sharp` checks (see [`docs/security.md`](docs/security.md)) |
 | **Frontend (`frontend/.env`)** | `VITE_API_BASE_URL`, `VITE_API_PROXY_TARGET` | Axios API endpoint (`http://localhost:5000/api`) and Vite dev proxy target (`http://localhost:5000`) |
 | **Frontend (`frontend/.env`)** | `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | Public client keys — **never place `SUPABASE_SECRET_KEY` inside `VITE_*` variables** |
 
@@ -413,7 +413,7 @@ All test suites use Node's native test runner (`node --test`). Integration and `
 
 ```bash
 # Offline unit & mounted React lifecycle suites
-npm --prefix backend  test                                      # 29 tests across 11 backend suites
+npm --prefix backend  test                                      # 35 tests across 12 backend suites
 node --test --test-concurrency=1 frontend/tests/*.test.js       # 34 tests across 12 mounted React suites
 npm --prefix frontend run build                                 # Vite 6 production bundle check
 
@@ -427,7 +427,7 @@ npm --prefix frontend run test:integration                      # localFrontend.
 
 <br/>
 
-- **Read-Only Audits ([`supabase/verification/`](supabase/verification)):** `001`–`005_post_migration_audit.sql` verify exact `to_regprocedure()` signatures, `postgres` ownership, `search_path = ""`, `aclexplode` absence for `PUBLIC`, RLS force flags, and bucket/policy integrity (`87/87 PASS` hosted M001–M004; `57/57 PASS` local M005).
+- **Read-Only Audits ([`supabase/verification/`](supabase/verification)):** `001`–`005_post_migration_audit.sql` verify exact `to_regprocedure()` signatures across all `55` cumulative functions, zero unexpected public/exposed-schema functions, `postgres` ownership, `search_path = ""`, `aclexplode` absence for `PUBLIC`, RLS force flags, and bucket/policy integrity (`87/87 PASS` hosted M001–M004; `88/88 PASS` local M005).
 - **Transactional Security SQL ([`supabase/tests/`](supabase/tests/README.md)):** Rolled-back `BEGIN; ... ROLLBACK;` tests across all 5 migrations checking anonymous denial, unconfirmed/banned blocks, role hierarchy, composite FK tenant isolation, and media quota/cleanup invariants.
 - **Parallel Multi-Connection Concurrency (`001`–`005_concurrency.test.mjs`):** True concurrent `psql` connections across `READ COMMITTED`, `REPEATABLE READ`, and `SERIALIZABLE` (`M005-C1..C8` passed `8/8` on local PG 17).
 
