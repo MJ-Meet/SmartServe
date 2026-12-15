@@ -74,6 +74,12 @@ END;
 $$;
 
 -- ----------------------------------------------------------------------------
+-- 0B. Internal Currency-Lock Epoch Column on public.restaurants
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.restaurants
+  ADD COLUMN IF NOT EXISTS menu_currency_lock_version bigint NOT NULL DEFAULT 0;
+
+-- ----------------------------------------------------------------------------
 -- 1. Menu Categories Table
 -- ----------------------------------------------------------------------------
 CREATE TABLE public.menu_categories (
@@ -310,6 +316,7 @@ CREATE TABLE public.menu_item_media (
   byte_size integer,
   width integer,
   height integer,
+  content_sha256 text,
   reserved_by uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   expires_at timestamptz NOT NULL DEFAULT (now() + interval '15 minutes'),
   attached_at timestamptz,
@@ -335,6 +342,9 @@ CREATE TABLE public.menu_item_media (
   CONSTRAINT chk_menu_media_dimensions CHECK (
     (width IS NULL AND height IS NULL)
     OR (width BETWEEN 1 AND 4096 AND height BETWEEN 1 AND 4096)
+  ),
+  CONSTRAINT chk_menu_media_sha256 CHECK (
+    content_sha256 IS NULL OR content_sha256 ~ '^[0-9a-f]{64}$'
   )
 );
 
@@ -448,7 +458,7 @@ AS $$
 $$;
 
 ALTER FUNCTION public.get_currency_decimal_scale(text) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.get_currency_decimal_scale(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.get_currency_decimal_scale(text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.assert_valid_menu_price(
   p_price numeric,
@@ -481,7 +491,7 @@ END;
 $$;
 
 ALTER FUNCTION public.assert_valid_menu_price(numeric, text) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.assert_valid_menu_price(numeric, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.assert_valid_menu_price(numeric, text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.assert_restaurant_menu_admin(
   p_restaurant_id uuid,
@@ -508,8 +518,6 @@ BEGIN
       USING ERRCODE = '22023', HINT = 'VALIDATION_ERROR';
   END IF;
 
-  PERFORM public.assert_eligible_auth_account(v_uid, true);
-
   IF p_lock_restaurant THEN
     SELECT r.is_active, r.currency
     INTO v_restaurant_active, v_currency
@@ -532,6 +540,8 @@ BEGIN
     RAISE EXCEPTION 'Restaurant is inactive'
       USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
   END IF;
+
+  PERFORM public.assert_eligible_auth_account(v_uid, true);
 
   SELECT p.is_active
   INTO v_profile_active
@@ -560,7 +570,148 @@ END;
 $$;
 
 ALTER FUNCTION public.assert_restaurant_menu_admin(uuid, boolean) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.assert_restaurant_menu_admin(uuid, boolean) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.assert_restaurant_menu_admin(uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Narrowly scoped menu-read authorization helper (auth + active profile + active restaurant + owner/manager)
+CREATE OR REPLACE FUNCTION public.is_eligible_menu_admin(
+  p_restaurant_id uuid
+)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+BEGIN
+  IF p_restaurant_id IS NULL OR v_uid IS NULL THEN
+    RETURN false;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM auth.users AS u
+    WHERE u.id = v_uid
+      AND u.deleted_at IS NULL
+      AND (u.banned_until IS NULL OR u.banned_until <= now())
+      AND u.email_confirmed_at IS NOT NULL
+  ) THEN
+    RETURN false;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.profiles AS p
+    WHERE p.id = v_uid
+      AND p.is_active = true
+  ) THEN
+    RETURN false;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.restaurants AS r
+    WHERE r.id = p_restaurant_id
+      AND r.is_active = true
+  ) THEN
+    RETURN false;
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.restaurant_members AS rm
+    WHERE rm.restaurant_id = p_restaurant_id
+      AND rm.user_id = v_uid
+      AND rm.is_active = true
+      AND rm.role IN ('owner', 'manager')
+  );
+END;
+$$;
+
+ALTER FUNCTION public.is_eligible_menu_admin(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.is_eligible_menu_admin(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_eligible_menu_admin(uuid) TO authenticated;
+
+-- Internal trusted actor verification for service_role-only media publication RPCs
+CREATE OR REPLACE FUNCTION public.internal_assert_menu_admin_actor(
+  p_restaurant_id uuid,
+  p_actor_user_id uuid,
+  p_lock_restaurant boolean DEFAULT false
+)
+RETURNS TABLE (
+  actor_user_id uuid,
+  actor_role text,
+  restaurant_currency text
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_profile_active boolean;
+  v_restaurant_active boolean;
+  v_currency text;
+  v_role text;
+BEGIN
+  IF p_restaurant_id IS NULL OR p_actor_user_id IS NULL THEN
+    RAISE EXCEPTION 'Restaurant ID and actor user ID are required'
+      USING ERRCODE = '22023', HINT = 'VALIDATION_ERROR';
+  END IF;
+
+  IF p_lock_restaurant THEN
+    SELECT r.is_active, r.currency
+    INTO v_restaurant_active, v_currency
+    FROM public.restaurants AS r
+    WHERE r.id = p_restaurant_id
+    FOR UPDATE;
+  ELSE
+    SELECT r.is_active, r.currency
+    INTO v_restaurant_active, v_currency
+    FROM public.restaurants AS r
+    WHERE r.id = p_restaurant_id;
+  END IF;
+
+  IF v_restaurant_active IS NULL THEN
+    RAISE EXCEPTION 'Restaurant not found'
+      USING ERRCODE = 'P0001', HINT = 'RESTAURANT_NOT_FOUND';
+  END IF;
+
+  IF v_restaurant_active = false THEN
+    RAISE EXCEPTION 'Restaurant is inactive'
+      USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
+  END IF;
+
+  PERFORM public.assert_eligible_auth_account(p_actor_user_id, true);
+
+  SELECT p.is_active
+  INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = p_actor_user_id;
+
+  IF v_profile_active IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Active profile required'
+      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
+  END IF;
+
+  SELECT rm.role
+  INTO v_role
+  FROM public.restaurant_members AS rm
+  WHERE rm.restaurant_id = p_restaurant_id
+    AND rm.user_id = p_actor_user_id
+    AND rm.is_active = true;
+
+  IF v_role IS NULL OR v_role NOT IN ('owner', 'manager') THEN
+    RAISE EXCEPTION 'Owner or manager permission required'
+      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
+  RETURN QUERY SELECT p_actor_user_id, v_role, v_currency;
+END;
+$$;
+
+ALTER FUNCTION public.internal_assert_menu_admin_actor(uuid, uuid, boolean) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.internal_assert_menu_admin_actor(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
 -- 8. Forward-Updated Phase 3 RPCs (Currency-Change Guard & Menu Readiness)
@@ -681,6 +832,21 @@ BEGIN
         AND mc.is_archived = false
         AND mc.is_visible = true
         AND mi.base_price >= 0
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM public.menu_item_variants AS mv
+            WHERE mv.restaurant_id = p_restaurant_id
+              AND mv.item_id = mi.id
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM public.menu_item_variants AS mv
+            WHERE mv.restaurant_id = p_restaurant_id
+              AND mv.item_id = mi.id
+              AND mv.is_available = true
+          )
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM public.menu_modifier_groups AS mg
@@ -785,6 +951,137 @@ BEGIN
   );
 END;
 $$;
+
+-- Exact PostgreSQL-aggregated menu summary (no PostgREST row-limit truncation)
+CREATE OR REPLACE FUNCTION public.get_restaurant_menu_summary(
+  p_restaurant_id uuid
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_admin record;
+  v_restaurant public.restaurants%ROWTYPE;
+  v_active_categories integer;
+  v_archived_categories integer;
+  v_active_items integer;
+  v_available_items integer;
+  v_unavailable_items integer;
+  v_archived_items integer;
+  v_total_items integer;
+  v_valid_ready_items integer;
+  v_category_counts jsonb;
+BEGIN
+  SELECT * INTO v_admin FROM public.assert_restaurant_menu_admin(p_restaurant_id, false);
+
+  SELECT *
+  INTO v_restaurant
+  FROM public.restaurants AS r
+  WHERE r.id = p_restaurant_id;
+
+  SELECT
+    count(*) FILTER (WHERE mc.is_archived = false)::integer,
+    count(*) FILTER (WHERE mc.is_archived = true)::integer
+  INTO v_active_categories, v_archived_categories
+  FROM public.menu_categories AS mc
+  WHERE mc.restaurant_id = p_restaurant_id;
+
+  SELECT
+    count(*) FILTER (WHERE mi.is_archived = false)::integer,
+    count(*) FILTER (WHERE mi.is_archived = false AND mi.availability_status = 'available')::integer,
+    count(*) FILTER (WHERE mi.is_archived = false AND mi.availability_status = 'unavailable')::integer,
+    count(*) FILTER (WHERE mi.is_archived = true)::integer,
+    count(*)::integer,
+    count(*) FILTER (
+      WHERE mi.is_archived = false
+        AND mi.is_visible = true
+        AND mi.availability_status = 'available'
+        AND mc.is_archived = false
+        AND mc.is_visible = true
+        AND mi.base_price >= 0
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM public.menu_item_variants AS mv
+            WHERE mv.restaurant_id = p_restaurant_id
+              AND mv.item_id = mi.id
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM public.menu_item_variants AS mv
+            WHERE mv.restaurant_id = p_restaurant_id
+              AND mv.item_id = mi.id
+              AND mv.is_available = true
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM public.menu_modifier_groups AS mg
+          WHERE mg.restaurant_id = p_restaurant_id
+            AND mg.item_id = mi.id
+            AND mg.is_required = true
+            AND mg.is_available = true
+            AND (
+              SELECT count(*)
+              FROM public.menu_modifier_options AS mo
+              WHERE mo.restaurant_id = p_restaurant_id
+                AND mo.group_id = mg.id
+                AND mo.is_available = true
+            ) < mg.min_selections
+        )
+    )::integer
+  INTO
+    v_active_items,
+    v_available_items,
+    v_unavailable_items,
+    v_archived_items,
+    v_total_items,
+    v_valid_ready_items
+  FROM public.menu_items AS mi
+  JOIN public.menu_categories AS mc
+    ON mc.restaurant_id = mi.restaurant_id
+   AND mc.id = mi.category_id
+  WHERE mi.restaurant_id = p_restaurant_id;
+
+  SELECT COALESCE(jsonb_object_agg(sub.category_id::text, sub.cnt), '{}'::jsonb)
+  INTO v_category_counts
+  FROM (
+    SELECT mi.category_id, count(*)::integer AS cnt
+    FROM public.menu_items AS mi
+    WHERE mi.restaurant_id = p_restaurant_id
+      AND mi.is_archived = false
+    GROUP BY mi.category_id
+  ) AS sub;
+
+  RETURN jsonb_build_object(
+    'restaurant', jsonb_build_object(
+      'id', v_restaurant.id,
+      'name', v_restaurant.name,
+      'slug', v_restaurant.slug,
+      'currency', v_restaurant.currency,
+      'decimalScale', public.get_currency_decimal_scale(v_restaurant.currency)
+    ),
+    'summary', jsonb_build_object(
+      'activeCategoriesCount', COALESCE(v_active_categories, 0),
+      'archivedCategoriesCount', COALESCE(v_archived_categories, 0),
+      'activeItemsCount', COALESCE(v_active_items, 0),
+      'availableItemsCount', COALESCE(v_available_items, 0),
+      'unavailableItemsCount', COALESCE(v_unavailable_items, 0),
+      'archivedItemsCount', COALESCE(v_archived_items, 0),
+      'totalItemsEverCreated', COALESCE(v_total_items, 0),
+      'validReadyItemsCount', COALESCE(v_valid_ready_items, 0),
+      'currencyLocked', COALESCE(v_total_items, 0) > 0,
+      'categoryActiveCounts', v_category_counts
+    )
+  );
+END;
+$$;
+
+ALTER FUNCTION public.get_restaurant_menu_summary(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.get_restaurant_menu_summary(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_restaurant_menu_summary(uuid) TO authenticated;
 
 CREATE OR REPLACE FUNCTION public.update_restaurant_settings(
   p_restaurant_id uuid,
@@ -1629,7 +1926,7 @@ END;
 $$;
 
 ALTER FUNCTION public.internal_sync_item_variants_and_modifiers(uuid, uuid, text, jsonb, jsonb) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.internal_sync_item_variants_and_modifiers(uuid, uuid, text, jsonb, jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.internal_sync_item_variants_and_modifiers(uuid, uuid, text, jsonb, jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.create_menu_item(
   p_restaurant_id uuid,
@@ -1748,6 +2045,11 @@ BEGIN
     p_variants,
     p_modifier_groups
   );
+
+  -- Bump internal currency-lock epoch so concurrent REPEATABLE READ currency updates abort with 40001
+  UPDATE public.restaurants
+  SET menu_currency_lock_version = menu_currency_lock_version + 1
+  WHERE id = p_restaurant_id;
 
   INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
   VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_created');
@@ -2248,14 +2550,62 @@ REVOKE ALL ON FUNCTION public.bulk_update_menu_items(uuid, uuid[], text, uuid) F
 GRANT EXECUTE ON FUNCTION public.bulk_update_menu_items(uuid, uuid[], text, uuid) TO authenticated;
 
 -- ----------------------------------------------------------------------------
--- 11. Menu Item Media Lifecycle RPCs
+-- 11. Menu Item Media Lifecycle & Authoritative Quota RPCs (service_role only)
 -- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.internal_recompute_menu_storage_quotas(
+  p_restaurant_id uuid
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  INSERT INTO public.restaurant_menu_storage_quotas (restaurant_id)
+  VALUES (p_restaurant_id)
+  ON CONFLICT (restaurant_id) DO NOTHING;
+
+  UPDATE public.restaurant_menu_storage_quotas
+  SET
+    active_image_count = (
+      SELECT count(*)::integer
+      FROM public.menu_item_media AS m
+      WHERE m.restaurant_id = p_restaurant_id
+        AND m.status = 'attached'
+    ),
+    total_storage_bytes = (
+      SELECT COALESCE(sum(m.byte_size), 0)::bigint
+      FROM public.menu_item_media AS m
+      WHERE m.restaurant_id = p_restaurant_id
+        AND (
+          m.status IN ('attached', 'deletion_pending')
+          OR (m.status = 'reserved' AND m.expires_at > now())
+          OR (
+            m.status IN ('failed', 'expired')
+            AND EXISTS (
+              SELECT 1
+              FROM storage.objects AS o
+              WHERE o.bucket_id = 'menu-images'
+                AND o.name = m.object_path
+            )
+          )
+        )
+    )
+  WHERE restaurant_id = p_restaurant_id;
+END;
+$$;
+
+ALTER FUNCTION public.internal_recompute_menu_storage_quotas(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.internal_recompute_menu_storage_quotas(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.reserve_menu_item_media_upload(
   p_restaurant_id uuid,
   p_item_id uuid,
+  p_actor_user_id uuid,
   p_byte_size integer,
   p_width integer,
-  p_height integer
+  p_height integer,
+  p_content_sha256 text
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2269,11 +2619,12 @@ DECLARE
   v_quota public.restaurant_menu_storage_quotas%ROWTYPE;
   v_user_quota public.user_menu_upload_quotas%ROWTYPE;
   v_pending_count integer;
+  v_pending_new_item_slots integer;
   v_media_id uuid;
   v_object_path text;
   v_expires_at timestamptz;
 BEGIN
-  SELECT * INTO v_admin FROM public.assert_restaurant_menu_admin(p_restaurant_id, true);
+  SELECT * INTO v_admin FROM public.internal_assert_menu_admin_actor(p_restaurant_id, p_actor_user_id, true);
 
   SELECT * INTO v_policy FROM public.menu_storage_policy_settings LIMIT 1;
 
@@ -2285,6 +2636,11 @@ BEGIN
   IF p_width IS NULL OR p_height IS NULL OR p_width < 1 OR p_height < 1 OR p_width > 4096 OR p_height > 4096 THEN
     RAISE EXCEPTION 'Image dimensions are invalid'
       USING ERRCODE = '22023', HINT = 'INVALID_IMAGE_DIMENSIONS';
+  END IF;
+
+  IF p_content_sha256 IS NULL OR p_content_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'A valid SHA-256 content digest is required'
+      USING ERRCODE = '22023', HINT = 'INVALID_IMAGE';
   END IF;
 
   SELECT *
@@ -2304,7 +2660,7 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'MENU_ITEM_ARCHIVED';
   END IF;
 
-  -- Lock and enforce per-restaurant storage quotas
+  -- Lock and recompute authoritative per-restaurant storage quotas
   INSERT INTO public.restaurant_menu_storage_quotas (restaurant_id)
   VALUES (p_restaurant_id)
   ON CONFLICT (restaurant_id) DO NOTHING;
@@ -2315,22 +2671,19 @@ BEGIN
   WHERE restaurant_id = p_restaurant_id
   FOR UPDATE;
 
-  IF v_quota.active_image_count >= v_policy.max_active_images_per_restaurant THEN
-    RAISE EXCEPTION 'Restaurant has reached the maximum number of menu images'
-      USING ERRCODE = 'P0001', HINT = 'STORAGE_QUOTA_EXCEEDED';
-  END IF;
-
-  IF (v_quota.total_storage_bytes + p_byte_size) > v_policy.max_total_storage_bytes_per_restaurant THEN
-    RAISE EXCEPTION 'Restaurant menu image storage quota exceeded'
-      USING ERRCODE = 'P0001', HINT = 'STORAGE_QUOTA_EXCEEDED';
-  END IF;
-
-  -- Expire stale pending reservations automatically before checking pending limit
+  -- Expire stale pending reservations before recomputing quotas & checking pending limit
   UPDATE public.menu_item_media
   SET status = 'expired'
   WHERE restaurant_id = p_restaurant_id
     AND status = 'reserved'
     AND expires_at <= now();
+
+  PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
+
+  SELECT *
+  INTO v_quota
+  FROM public.restaurant_menu_storage_quotas
+  WHERE restaurant_id = p_restaurant_id;
 
   SELECT count(*)::integer
   INTO v_pending_count
@@ -2343,7 +2696,32 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'STORAGE_QUOTA_EXCEEDED';
   END IF;
 
-  -- Lock and enforce per-user rolling upload limit
+  -- Permit legitimate replacement on an item that already has a primary_media_id,
+  -- while bounding total new-item image slots under concurrency.
+  IF v_item.primary_media_id IS NULL THEN
+    SELECT count(*)::integer
+    INTO v_pending_new_item_slots
+    FROM public.menu_item_media AS m
+    JOIN public.menu_items AS i
+      ON i.restaurant_id = m.restaurant_id
+     AND i.id = m.item_id
+    WHERE m.restaurant_id = p_restaurant_id
+      AND m.status = 'reserved'
+      AND m.expires_at > now()
+      AND i.primary_media_id IS NULL;
+
+    IF (v_quota.active_image_count + v_pending_new_item_slots) >= v_policy.max_active_images_per_restaurant THEN
+      RAISE EXCEPTION 'Restaurant has reached the maximum number of menu images'
+        USING ERRCODE = 'P0001', HINT = 'STORAGE_QUOTA_EXCEEDED';
+    END IF;
+  END IF;
+
+  IF (v_quota.total_storage_bytes + p_byte_size) > v_policy.max_total_storage_bytes_per_restaurant THEN
+    RAISE EXCEPTION 'Restaurant menu image storage quota exceeded'
+      USING ERRCODE = 'P0001', HINT = 'STORAGE_QUOTA_EXCEEDED';
+  END IF;
+
+  -- Lock and enforce per-user fixed-window upload limit
   INSERT INTO public.user_menu_upload_quotas (user_id)
   VALUES (v_admin.actor_user_id)
   ON CONFLICT (user_id) DO NOTHING;
@@ -2382,6 +2760,7 @@ BEGIN
     byte_size,
     width,
     height,
+    content_sha256,
     reserved_by,
     expires_at
   )
@@ -2396,9 +2775,12 @@ BEGIN
     p_byte_size,
     p_width,
     p_height,
+    p_content_sha256,
     v_admin.actor_user_id,
     v_expires_at
   );
+
+  PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
 
   RETURN jsonb_build_object(
     'mediaId', v_media_id,
@@ -2409,15 +2791,16 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, integer, integer, integer) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, integer, integer, integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, integer, integer, integer) TO authenticated;
+ALTER FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, uuid, integer, integer, integer, text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, uuid, integer, integer, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.reserve_menu_item_media_upload(uuid, uuid, uuid, integer, integer, integer, text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.commit_menu_item_media_attachment(
   p_restaurant_id uuid,
   p_item_id uuid,
   p_media_id uuid,
-  p_expected_item_version integer DEFAULT NULL
+  p_actor_user_id uuid,
+  p_expected_item_version integer
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2430,6 +2813,8 @@ DECLARE
   v_media public.menu_item_media%ROWTYPE;
   v_prev_media public.menu_item_media%ROWTYPE;
   v_updated_item public.menu_items%ROWTYPE;
+  v_obj_size bigint;
+  v_obj_mime text;
   v_prev_path text := NULL;
   v_prev_id uuid := NULL;
 BEGIN
@@ -2438,7 +2823,12 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  SELECT * INTO v_admin FROM public.assert_restaurant_menu_admin(p_restaurant_id, true);
+  IF p_expected_item_version IS NULL OR p_expected_item_version < 1 THEN
+    RAISE EXCEPTION 'A valid expected item version is required for media attachment'
+      USING ERRCODE = '22023', HINT = 'INVALID_VERSION';
+  END IF;
+
+  SELECT * INTO v_admin FROM public.internal_assert_menu_admin_actor(p_restaurant_id, p_actor_user_id, true);
 
   SELECT *
   INTO v_item
@@ -2457,7 +2847,7 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'MENU_ITEM_ARCHIVED';
   END IF;
 
-  IF p_expected_item_version IS NOT NULL AND v_item.version <> p_expected_item_version THEN
+  IF v_item.version <> p_expected_item_version THEN
     RAISE EXCEPTION 'Menu item was updated by another session'
       USING ERRCODE = 'P0001', HINT = 'MENU_VERSION_CONFLICT';
   END IF;
@@ -2475,12 +2865,32 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'MEDIA_NOT_FOUND';
   END IF;
 
-  IF v_media.status NOT IN ('reserved', 'uploaded') OR v_media.expires_at <= now() THEN
+  IF v_media.status <> 'reserved' OR v_media.expires_at <= now() THEN
     UPDATE public.menu_item_media
     SET status = CASE WHEN status = 'reserved' AND expires_at <= now() THEN 'expired' ELSE status END
     WHERE id = v_media.id;
+    PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
     RAISE EXCEPTION 'Upload reservation expired or invalid'
       USING ERRCODE = 'P0001', HINT = 'UPLOAD_RESERVATION_EXPIRED';
+  END IF;
+
+  -- Verify physical Storage object existence and authoritative Storage metadata
+  SELECT
+    NULLIF(o.metadata ->> 'size', '')::bigint,
+    lower(COALESCE(o.metadata ->> 'mimetype', ''))
+  INTO v_obj_size, v_obj_mime
+  FROM storage.objects AS o
+  WHERE o.bucket_id = 'menu-images'
+    AND o.name = v_media.object_path;
+
+  IF v_obj_size IS NULL THEN
+    RAISE EXCEPTION 'Uploaded image object does not exist in storage'
+      USING ERRCODE = 'P0001', HINT = 'STORAGE_OBJECT_MISSING';
+  END IF;
+
+  IF v_obj_size <> v_media.byte_size OR v_obj_mime <> 'image/webp' THEN
+    RAISE EXCEPTION 'Storage object metadata does not match verified media record'
+      USING ERRCODE = 'P0001', HINT = 'STORAGE_OBJECT_MISMATCH';
   END IF;
 
   -- Mark previous primary media (if any) as deletion_pending without deleting yet
@@ -2518,26 +2928,7 @@ BEGIN
     AND id = p_item_id
   RETURNING * INTO v_updated_item;
 
-  -- Reconcile active quota count & bytes accurately
-  INSERT INTO public.restaurant_menu_storage_quotas (restaurant_id)
-  VALUES (p_restaurant_id)
-  ON CONFLICT (restaurant_id) DO NOTHING;
-
-  UPDATE public.restaurant_menu_storage_quotas
-  SET
-    active_image_count = (
-      SELECT count(*)::integer
-      FROM public.menu_item_media
-      WHERE restaurant_id = p_restaurant_id
-        AND status = 'attached'
-    ),
-    total_storage_bytes = (
-      SELECT COALESCE(sum(byte_size), 0)::bigint
-      FROM public.menu_item_media
-      WHERE restaurant_id = p_restaurant_id
-        AND status IN ('attached', 'deletion_pending')
-    )
-  WHERE restaurant_id = p_restaurant_id;
+  PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
 
   INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
   VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_media_attached');
@@ -2553,13 +2944,14 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, integer) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, integer) TO authenticated;
+ALTER FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.detach_menu_item_media(
   p_restaurant_id uuid,
   p_item_id uuid,
+  p_actor_user_id uuid,
   p_expected_item_version integer
 )
 RETURNS jsonb
@@ -2576,10 +2968,10 @@ DECLARE
 BEGIN
   IF p_item_id IS NULL OR p_expected_item_version IS NULL OR p_expected_item_version < 1 THEN
     RAISE EXCEPTION 'Item ID and valid version are required'
-      USING ERRCODE = '22023';
+      USING ERRCODE = '22023', HINT = 'INVALID_VERSION';
   END IF;
 
-  SELECT * INTO v_admin FROM public.assert_restaurant_menu_admin(p_restaurant_id, true);
+  SELECT * INTO v_admin FROM public.internal_assert_menu_admin_actor(p_restaurant_id, p_actor_user_id, true);
 
   SELECT *
   INTO v_item
@@ -2625,15 +3017,7 @@ BEGIN
     AND id = p_item_id
   RETURNING * INTO v_updated;
 
-  UPDATE public.restaurant_menu_storage_quotas
-  SET
-    active_image_count = (
-      SELECT count(*)::integer
-      FROM public.menu_item_media
-      WHERE restaurant_id = p_restaurant_id
-        AND status = 'attached'
-    )
-  WHERE restaurant_id = p_restaurant_id;
+  PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
 
   INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
   VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_media_removed');
@@ -2647,9 +3031,9 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.detach_menu_item_media(uuid, uuid, integer) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.detach_menu_item_media(uuid, uuid, integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.detach_menu_item_media(uuid, uuid, integer) TO authenticated;
+ALTER FUNCTION public.detach_menu_item_media(uuid, uuid, uuid, integer) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.detach_menu_item_media(uuid, uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.detach_menu_item_media(uuid, uuid, uuid, integer) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.mark_menu_item_media_cleanup_state(
   p_restaurant_id uuid,
@@ -2663,15 +3047,12 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_admin record;
   v_media public.menu_item_media%ROWTYPE;
 BEGIN
-  IF p_media_id IS NULL OR p_new_status NOT IN ('failed', 'deleted') THEN
+  IF p_restaurant_id IS NULL OR p_media_id IS NULL OR p_new_status NOT IN ('failed', 'deleted') THEN
     RAISE EXCEPTION 'Invalid media cleanup state parameters'
       USING ERRCODE = '22023';
   END IF;
-
-  SELECT * INTO v_admin FROM public.assert_restaurant_menu_admin(p_restaurant_id, true);
 
   SELECT *
   INTO v_media
@@ -2691,6 +3072,29 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'MEDIA_STILL_ATTACHED';
   END IF;
 
+  IF v_media.status = 'deleted' THEN
+    RAISE EXCEPTION 'Media is already in terminal deleted state'
+      USING ERRCODE = 'P0001', HINT = 'INVALID_MEDIA_STATE_TRANSITION';
+  END IF;
+
+  IF p_new_status = 'deleted' THEN
+    IF v_media.status NOT IN ('reserved', 'deletion_pending', 'failed', 'expired') THEN
+      RAISE EXCEPTION 'Invalid transition to deleted status'
+        USING ERRCODE = 'P0001', HINT = 'INVALID_MEDIA_STATE_TRANSITION';
+    END IF;
+
+    -- Verify physical deletion from storage.objects before allowing terminal deleted state & quota release
+    IF EXISTS (
+      SELECT 1
+      FROM storage.objects AS o
+      WHERE o.bucket_id = 'menu-images'
+        AND o.name = v_media.object_path
+    ) THEN
+      RAISE EXCEPTION 'Cannot mark media deleted while Storage object still exists'
+        USING ERRCODE = 'P0001', HINT = 'STORAGE_OBJECT_STILL_EXISTS';
+    END IF;
+  END IF;
+
   UPDATE public.menu_item_media
   SET
     status = p_new_status,
@@ -2698,23 +3102,7 @@ BEGIN
     failure_reason = CASE WHEN p_new_status = 'failed' THEN left(btrim(COALESCE(p_failure_reason, 'Upload failed')), 200) ELSE NULL END
   WHERE id = p_media_id;
 
-  IF EXISTS (SELECT 1 FROM public.restaurant_menu_storage_quotas WHERE restaurant_id = p_restaurant_id) THEN
-    UPDATE public.restaurant_menu_storage_quotas
-    SET
-      active_image_count = (
-        SELECT count(*)::integer
-        FROM public.menu_item_media
-        WHERE restaurant_id = p_restaurant_id
-          AND status = 'attached'
-      ),
-      total_storage_bytes = (
-        SELECT COALESCE(sum(byte_size), 0)::bigint
-        FROM public.menu_item_media
-        WHERE restaurant_id = p_restaurant_id
-          AND status IN ('attached', 'deletion_pending')
-      )
-    WHERE restaurant_id = p_restaurant_id;
-  END IF;
+  PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
 
   RETURN jsonb_build_object(
     'mediaId', p_media_id,
@@ -2724,8 +3112,8 @@ END;
 $$;
 
 ALTER FUNCTION public.mark_menu_item_media_cleanup_state(uuid, uuid, text, text) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.mark_menu_item_media_cleanup_state(uuid, uuid, text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.mark_menu_item_media_cleanup_state(uuid, uuid, text, text) TO authenticated;
+REVOKE ALL ON FUNCTION public.mark_menu_item_media_cleanup_state(uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mark_menu_item_media_cleanup_state(uuid, uuid, text, text) TO service_role;
 
 -- ----------------------------------------------------------------------------
 -- 12. Privileges & Application RLS Policies (Read-Only for Admins; Zero Direct Writes)
@@ -2770,37 +3158,37 @@ CREATE POLICY menu_categories_select_admin
   ON public.menu_categories
   FOR SELECT
   TO authenticated
-  USING (public.is_restaurant_admin(restaurant_id));
+  USING (public.is_eligible_menu_admin(restaurant_id));
 
 CREATE POLICY menu_items_select_admin
   ON public.menu_items
   FOR SELECT
   TO authenticated
-  USING (public.is_restaurant_admin(restaurant_id));
+  USING (public.is_eligible_menu_admin(restaurant_id));
 
 CREATE POLICY menu_item_variants_select_admin
   ON public.menu_item_variants
   FOR SELECT
   TO authenticated
-  USING (public.is_restaurant_admin(restaurant_id));
+  USING (public.is_eligible_menu_admin(restaurant_id));
 
 CREATE POLICY menu_modifier_groups_select_admin
   ON public.menu_modifier_groups
   FOR SELECT
   TO authenticated
-  USING (public.is_restaurant_admin(restaurant_id));
+  USING (public.is_eligible_menu_admin(restaurant_id));
 
 CREATE POLICY menu_modifier_options_select_admin
   ON public.menu_modifier_options
   FOR SELECT
   TO authenticated
-  USING (public.is_restaurant_admin(restaurant_id));
+  USING (public.is_eligible_menu_admin(restaurant_id));
 
 CREATE POLICY menu_item_media_select_admin
   ON public.menu_item_media
   FOR SELECT
   TO authenticated
-  USING (public.is_restaurant_admin(restaurant_id));
+  USING (public.is_eligible_menu_admin(restaurant_id));
 
 -- ----------------------------------------------------------------------------
 -- 13. Private Supabase Storage Bucket ('menu-images') & Tenant-Scoped RLS
@@ -2902,14 +3290,8 @@ BEGIN
     RETURN false;
   END IF;
 
-  IF p_mode = 'insert' THEN
-    RETURN v_media.status = 'reserved'
-       AND v_media.reserved_by = v_uid
-       AND v_media.expires_at > now();
-  ELSIF p_mode = 'select' THEN
-    RETURN v_media.status IN ('reserved', 'uploaded', 'attached', 'deletion_pending');
-  ELSIF p_mode = 'delete' THEN
-    RETURN v_media.status IN ('reserved', 'uploaded', 'deletion_pending', 'failed', 'expired');
+  IF p_mode = 'select' THEN
+    RETURN v_media.status = 'attached';
   END IF;
 
   RETURN false;
@@ -2930,22 +3312,8 @@ CREATE POLICY menu_images_select_admin
     AND public.can_access_menu_storage_object(bucket_id, name, 'select')
   );
 
+-- Direct INSERT/UPDATE/DELETE on 'menu-images' are intentionally NOT granted to authenticated;
+-- only the trusted backend media publisher (after sharp sanitization) writes/removes objects.
 DROP POLICY IF EXISTS menu_images_insert_admin ON storage.objects;
-CREATE POLICY menu_images_insert_admin
-  ON storage.objects
-  FOR INSERT
-  TO authenticated
-  WITH CHECK (
-    bucket_id = 'menu-images'
-    AND public.can_access_menu_storage_object(bucket_id, name, 'insert')
-  );
-
+DROP POLICY IF EXISTS menu_images_update_admin ON storage.objects;
 DROP POLICY IF EXISTS menu_images_delete_admin ON storage.objects;
-CREATE POLICY menu_images_delete_admin
-  ON storage.objects
-  FOR DELETE
-  TO authenticated
-  USING (
-    bucket_id = 'menu-images'
-    AND public.can_access_menu_storage_object(bucket_id, name, 'delete')
-  );

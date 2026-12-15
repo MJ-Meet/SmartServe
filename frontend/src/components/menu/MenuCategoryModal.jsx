@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ConfirmActionDialog } from '../team/ConfirmActionDialog';
 import {
   Archive,
   ArrowDown,
@@ -23,6 +24,7 @@ export function MenuCategoryModal({
   onReorderCategories,
   onArchiveCategory,
   onRestoreCategory,
+  onDirtyChange,
 }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -33,9 +35,24 @@ export function MenuCategoryModal({
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [draggedId, setDraggedId] = useState(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const activeCategories = categories.filter((c) => !c.isArchived);
   const archivedCategories = categories.filter((c) => c.isArchived);
+
+  const isDirty = Boolean(
+    isOpen &&
+      (editingCat
+        ? name.trim() !== (editingCat.name || '') ||
+          description.trim() !== (editingCat.description || '') ||
+          isVisible !== Boolean(editingCat.isVisible)
+        : name.trim() !== '' || description.trim() !== '')
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -45,10 +62,20 @@ export function MenuCategoryModal({
       setEditingCat(null);
       setError('');
       setFieldErrors({});
+      setConfirmDiscardOpen(false);
     }
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const handleRequestClose = () => {
+    if (busy) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
 
   const startEdit = (cat) => {
     setEditingCat(cat);
@@ -197,7 +224,7 @@ export function MenuCategoryModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             aria-label="Close category manager"
             className="rounded-lg p-1.5 text-ink-muted hover:bg-stone-200/60 hover:text-ink"
           >
@@ -411,6 +438,20 @@ export function MenuCategoryModal({
           </div>
         </div>
       </div>
+
+      <ConfirmActionDialog
+        open={confirmDiscardOpen}
+        title="Discard unsaved category draft?"
+        description="You have unsaved category changes. Closing now will discard your draft."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        tone="danger"
+        onCancel={() => setConfirmDiscardOpen(false)}
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          onClose();
+        }}
+      />
     </div>
   );
 }

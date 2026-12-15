@@ -191,44 +191,11 @@ const hydrateItemsWithRelations = async (supabase, restaurantId, itemRows) => {
 };
 
 export const getMenuSummary = async ({ supabase, restaurantId }) => {
-  const [venue, catRes, itemRes] = await Promise.all([
-    fetchRestaurantCurrency(supabase, restaurantId),
-    supabase
-      .from('menu_categories')
-      .select('id, is_archived, is_visible')
-      .eq('restaurant_id', restaurantId),
-    supabase
-      .from('menu_items')
-      .select('id, is_archived, is_visible, availability_status')
-      .eq('restaurant_id', restaurantId),
-  ]);
-
-  if (catRes.error) throw catRes.error;
-  if (itemRes.error) throw itemRes.error;
-
-  const cats = catRes.data || [];
-  const items = itemRes.data || [];
-
-  const activeCategoriesCount = cats.filter((c) => !c.is_archived).length;
-  const archivedCategoriesCount = cats.filter((c) => c.is_archived).length;
-  const activeItems = items.filter((i) => !i.is_archived);
-  const availableItemsCount = activeItems.filter((i) => i.availability_status === 'available').length;
-  const unavailableItemsCount = activeItems.filter((i) => i.availability_status === 'unavailable').length;
-  const archivedItemsCount = items.filter((i) => i.is_archived).length;
-
-  return {
-    restaurant: venue,
-    summary: {
-      activeCategoriesCount,
-      archivedCategoriesCount,
-      activeItemsCount: activeItems.length,
-      availableItemsCount,
-      unavailableItemsCount,
-      archivedItemsCount,
-      totalItemsEverCreated: items.length,
-      currencyLocked: items.length > 0,
-    },
-  };
+  const { data, error } = await supabase.rpc('get_restaurant_menu_summary', {
+    p_restaurant_id: restaurantId,
+  });
+  if (error) throw error;
+  return data;
 };
 
 export const listMenuCategories = async ({ supabase, restaurantId, includeArchived = false }) => {
@@ -237,32 +204,26 @@ export const listMenuCategories = async ({ supabase, restaurantId, includeArchiv
     .select('*')
     .eq('restaurant_id', restaurantId)
     .order('sort_order', { ascending: true })
-    .order('name', { ascending: true });
+    .order('name', { ascending: true })
+    .range(0, 199);
 
   if (!includeArchived) {
     query = query.eq('is_archived', false);
   }
 
-  const { data, error } = await query;
+  const [{ data, error }, summaryRes] = await Promise.all([
+    query,
+    supabase.rpc('get_restaurant_menu_summary', { p_restaurant_id: restaurantId }),
+  ]);
   if (error) throw error;
+  if (summaryRes.error) throw summaryRes.error;
 
-  const { data: itemCounts, error: cntErr } = await supabase
-    .from('menu_items')
-    .select('category_id, is_archived')
-    .eq('restaurant_id', restaurantId);
-  if (cntErr) throw cntErr;
-
-  const activeCounts = new Map();
-  for (const row of itemCounts || []) {
-    if (!row.is_archived) {
-      activeCounts.set(row.category_id, (activeCounts.get(row.category_id) || 0) + 1);
-    }
-  }
+  const activeCounts = summaryRes.data?.summary?.categoryActiveCounts || {};
 
   return {
     categories: (data || []).map((row) => ({
       ...mapCategory(row),
-      activeItemCount: activeCounts.get(row.id) || 0,
+      activeItemCount: Number(activeCounts[row.id] || 0),
     })),
   };
 };
@@ -509,14 +470,16 @@ export const getAuthenticatedMenuPreview = async ({ supabase, restaurantId }) =>
       .eq('restaurant_id', restaurantId)
       .eq('is_archived', false)
       .order('sort_order', { ascending: true })
-      .order('name', { ascending: true }),
+      .order('name', { ascending: true })
+      .range(0, 199),
     supabase
       .from('menu_items')
       .select('*')
       .eq('restaurant_id', restaurantId)
       .eq('is_archived', false)
       .order('sort_order', { ascending: true })
-      .order('name', { ascending: true }),
+      .order('name', { ascending: true })
+      .range(0, 499),
   ]);
 
   if (catsRes.error) throw catsRes.error;

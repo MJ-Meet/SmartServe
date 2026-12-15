@@ -511,8 +511,148 @@ test('M2-M7: Mounted MenuManagementPage & MenuPreviewPage lifecycle (load, toggl
     assert.ok(doc.body.textContent.includes('Charred Burrata'));
     assert.ok(doc.body.textContent.includes('Full'));
 
-    root.unmount();
+    React.act(() => root.unmount());
     apiClient.defaults.adapter = origAdapter;
+  } finally {
+    await vite.close();
+  }
+});
+
+test('M8-M11: Partial-success item creation + image retry without duplicate, dirty editor dialog, and workspace-bound client', async () => {
+  const { doc } = installMiniDom();
+  const vite = await createServer({
+    root: frontendRoot,
+    envDir: os.tmpdir(),
+    resolve: { alias: { 'react-router-dom': 'react-router' } },
+    ssr: { external: ['react', 'react-dom'] },
+    cacheDir: path.join(os.tmpdir(), `ss-menu-vite-m8-${Date.now()}`),
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+
+  try {
+    const { MemoryRouter, Routes, Route } = await vite.ssrLoadModule('react-router');
+    const { MenuItemEditorModal } = await vite.ssrLoadModule('/src/components/menu/MenuItemEditorModal.jsx');
+    const { createMenuService } = await vite.ssrLoadModule('/src/services/menuService.js');
+
+    // M8: createMenuService uses provided workspace-bound tenantClient
+    const calledUrls = [];
+    const customClient = {
+      get: async (u) => {
+        calledUrls.push(u);
+        return { data: { data: {} } };
+      },
+    };
+    const boundSvc = createMenuService(customClient);
+    await boundSvc.getSummary();
+    assert.deepEqual(calledUrls, ['/restaurants/menu/summary']);
+
+    // M9-M10: Partial-success dish creation -> retry photo upload never calls onSaveItem a second time
+    let saveCalls = 0;
+    let uploadCalls = 0;
+    let dirtyObserved = false;
+    let closedPayload = null;
+    const fakeFile = { name: 'dish.png', size: 1024, type: 'image/png' };
+    globalThis.URL = { createObjectURL: () => 'blob:mock-preview', revokeObjectURL: () => {} };
+
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+
+    React.act(() => {
+      root.render(
+        React.createElement(
+          MemoryRouter,
+          null,
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, {
+              path: '*',
+              element: React.createElement(MenuItemEditorModal, {
+                isOpen: true,
+                onClose: (res) => {
+                  closedPayload = res || 'closed';
+                },
+                initialItem: null,
+                categories: [{ id: CAT_1, name: 'Mains', isArchived: false }],
+                currency: 'INR',
+                onDirtyChange: (d) => {
+                  dirtyObserved = d;
+                },
+                onSaveItem: async () => {
+                  saveCalls += 1;
+                  const err = new Error('Storage temporarily unavailable');
+                  err.code = 'PARTIAL_IMAGE_UPLOAD_FAILED';
+                  err.createdItem = {
+                    id: ITEM_1,
+                    categoryId: CAT_1,
+                    name: 'Smoked Dal',
+                    basePrice: 320,
+                    dietaryType: 'veg',
+                    allergens: [],
+                    availabilityStatus: 'available',
+                    isVisible: true,
+                    version: 1,
+                    variants: [],
+                    modifierGroups: [],
+                  };
+                  throw err;
+                },
+                onUploadImage: async (id, _file, ver) => {
+                  uploadCalls += 1;
+                  assert.equal(id, ITEM_1);
+                  assert.equal(ver, 1);
+                  return { itemVersion: 2, media: { signedUrl: 'https://local.test/signed.webp' } };
+                },
+              }),
+            })
+          )
+        )
+      );
+    });
+
+    await flushTicks(4);
+
+    const nameInput = findAll(doc.body, (n) => n.attributes?.get('id') === 'item-name')[0];
+    const priceInput = findAll(doc.body, (n) => n.attributes?.get('id') === 'item-price')[0];
+    const fileInput = findAll(doc.body, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
+    assert.ok(nameInput && priceInput && fileInput);
+
+    const getReactProps = (el) => {
+      const key = Object.keys(el || {}).find((k) => k.startsWith('__reactProps$'));
+      if (!key) throw new Error('React props not found on MiniNode');
+      return el[key];
+    };
+
+    await React.act(async () => {
+      getReactProps(nameInput).onChange({ target: { value: 'Smoked Dal' } });
+    });
+    await React.act(async () => {
+      getReactProps(priceInput).onChange({ target: { value: '320' } });
+    });
+    await React.act(async () => {
+      getReactProps(fileInput).onChange({ target: { files: [fakeFile], value: 'dish.png' } });
+    });
+    await flushTicks(2);
+    assert.equal(dirtyObserved, true, 'Dirty state must be reported for unsaved dish draft');
+
+    const form = findAll(doc.body, (n) => n.tagName === 'FORM')[0];
+    await React.act(async () => {
+      await getReactProps(form).onSubmit({ preventDefault() {} });
+    });
+    assert.equal(saveCalls, 1, `Expected saveCalls=1, got ${saveCalls}. Text: ${doc.body.textContent.slice(-300)}`);
+    await waitUntil(() => doc.body.textContent.includes('Retry photo upload'));
+
+    await React.act(async () => {
+      await getReactProps(form).onSubmit({ preventDefault() {} });
+    });
+    await waitUntil(() => uploadCalls === 1 && closedPayload !== null);
+    assert.equal(saveCalls, 1, 'Retry must never call createItem again');
+    assert.equal(closedPayload.id, ITEM_1);
+
+    React.act(() => root.unmount());
   } finally {
     await vite.close();
   }

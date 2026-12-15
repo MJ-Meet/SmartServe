@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, EyeOff, Image as ImageIcon, Monitor, Smartphone } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
@@ -16,40 +16,103 @@ const DIETARY_LABELS = Object.fromEntries(DIETARY_OPTIONS.map((d) => [d.value, d
 
 export function MenuPreviewPage() {
   const { restaurantId: paramRestaurantId } = useParams();
-  const { activeRestaurant, activeWorkspace } = useAppContext();
+  const { activeRestaurant, activeWorkspace, getTenantApiClient } = useAppContext();
   const currentRestaurant = activeRestaurant || activeWorkspace?.restaurant || null;
   const restaurantId = paramRestaurantId || currentRestaurant?.id || '';
   const { sessionEpoch } = useAuth();
+  const isVerifiedWorkspace = Boolean(
+    restaurantId && (!paramRestaurantId || currentRestaurant?.id === paramRestaurantId)
+  );
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [previewData, setPreviewData] = useState(null);
   const [viewportMode, setViewportMode] = useState('mobile');
 
-  const service = useMemo(
-    () => (restaurantId ? createMenuService(restaurantId) : null),
-    [restaurantId]
+  const loadGenRef = useRef(0);
+  const activeContextKeyRef = useRef('');
+  activeContextKeyRef.current = `${restaurantId}:${sessionEpoch}`;
+  const refreshingUrlsRef = useRef(false);
+
+  const service = useMemo(() => {
+    if (!isVerifiedWorkspace) return null;
+    const tenantClient =
+      typeof getTenantApiClient === 'function' ? getTenantApiClient() : restaurantId;
+    return createMenuService(tenantClient);
+  }, [isVerifiedWorkspace, getTenantApiClient, restaurantId, sessionEpoch]);
+
+  const loadPreview = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!service) {
+        setPreviewData(null);
+        setLoading(false);
+        return;
+      }
+      const controller = new AbortController();
+      const gen = ++loadGenRef.current;
+      const expectedContext = `${restaurantId}:${sessionEpoch}`;
+      if (!silent) {
+        setLoading(true);
+        setError('');
+      }
+      try {
+        const res = await service.getPreview(controller.signal);
+        if (
+          controller.signal.aborted ||
+          gen !== loadGenRef.current ||
+          activeContextKeyRef.current !== expectedContext
+        ) {
+          return;
+        }
+        setPreviewData(res.data);
+      } catch (err) {
+        if (
+          isCanceledError(err) ||
+          controller.signal.aborted ||
+          gen !== loadGenRef.current ||
+          activeContextKeyRef.current !== expectedContext
+        ) {
+          return;
+        }
+        if (!silent) {
+          setError(err?.response?.data?.error?.message || 'Unable to load menu preview.');
+        }
+      } finally {
+        if (!silent && gen === loadGenRef.current && activeContextKeyRef.current === expectedContext) {
+          setLoading(false);
+        }
+      }
+    },
+    [service, restaurantId, sessionEpoch]
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
+    setPreviewData(null);
     setError('');
-    service
-      .getPreview(controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setPreviewData(res.data);
-      })
-      .catch((err) => {
-        if (isCanceledError(err) || controller.signal.aborted) return;
-        setError(err?.response?.data?.error?.message || 'Unable to load menu preview.');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    loadPreview();
+    return () => {
+      loadGenRef.current += 1;
+    };
+  }, [loadPreview]);
 
-    return () => controller.abort();
-  }, [service, restaurantId, sessionEpoch]);
+  useEffect(() => {
+    if (!service) return undefined;
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        loadPreview({ silent: true });
+      }
+    }, 270000);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, [service, loadPreview]);
+
+  const handleImageError = () => {
+    if (refreshingUrlsRef.current) return;
+    refreshingUrlsRef.current = true;
+    loadPreview({ silent: true }).finally(() => {
+      refreshingUrlsRef.current = false;
+    });
+  };
 
   const restaurant = previewData?.restaurant || currentRestaurant;
   const currency = restaurant?.currency || 'INR';
@@ -166,6 +229,7 @@ export function MenuPreviewPage() {
                               src={item.imageUrl}
                               alt={item.name}
                               loading="lazy"
+                              onError={handleImageError}
                               width={80}
                               height={64}
                               className="h-16 w-20 shrink-0 rounded-xl object-cover"

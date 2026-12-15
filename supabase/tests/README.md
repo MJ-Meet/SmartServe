@@ -11,7 +11,7 @@
 <br/>
 
 ![Postgres](https://img.shields.io/badge/TARGET-LOCAL_PG_17_ONLY-C85A32?style=for-the-badge&labelColor=1A1714)
-![Audit](https://img.shields.io/badge/M005_AUDIT-49_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
+![Audit](https://img.shields.io/badge/M005_AUDIT-57_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
 ![Concurrency](https://img.shields.io/badge/ISOLATION-RC_·_RR_·_SERIALIZABLE-5A3D2B?style=for-the-badge&labelColor=1A1714)
 
 </div>
@@ -30,7 +30,7 @@
 | `002` | [`002_post_migration_audit.sql`](../verification/002_post_migration_audit.sql) | [`002_onboarding_security.sql`](002_onboarding_security.sql) | [`002_onboarding_concurrency.test.mjs`](002_onboarding_concurrency.test.mjs) |
 | `003` | [`003_post_migration_audit.sql`](../verification/003_post_migration_audit.sql) | [`003_staff_security.sql`](003_staff_security.sql) | [`003_concurrency.test.mjs`](003_concurrency.test.mjs) |
 | `004` | [`004_post_migration_audit.sql`](../verification/004_post_migration_audit.sql) *(87 checks)* | [`004_dashboard_and_settings_security.sql`](004_dashboard_and_settings_security.sql) | [`004_settings_concurrency.test.mjs`](004_settings_concurrency.test.mjs) |
-| `005` | [`005_post_migration_audit.sql`](../verification/005_post_migration_audit.sql) *(49 checks)* | [`005_menu_and_storage_security.sql`](005_menu_and_storage_security.sql) | [`005_menu_concurrency.test.mjs`](005_menu_concurrency.test.mjs) |
+| `005` | [`005_post_migration_audit.sql`](../verification/005_post_migration_audit.sql) *(57 checks)* | [`005_menu_and_storage_security.sql`](005_menu_and_storage_security.sql) | [`005_menu_concurrency.test.mjs`](005_menu_concurrency.test.mjs) |
 
 ---
 
@@ -57,7 +57,7 @@
 - **`002`:** Unconfirmed/suspended quota protection, duplicate slug handling, idempotency replay authorization, rollback zero-quota guarantee.
 - **`003`:** Authoritative `assert_eligible_auth_account` across all 8 staff RPCs, SHA-256 token verification, expired/revoked/replaced invitation errors, owner/manager hierarchy, cross-tenant denial.
 - **`004`:** Owner/Manager summary visibility, Kitchen/Waiter `403`, owner-only settings RPC, `settings_version` conflict detection, timezone/`currency`/tax validation, direct `restaurants` `UPDATE` denial.
-- **`005`:** Owner/Manager menu category &amp; dish CRUD, Kitchen/Waiter `403`, cross-tenant FK isolation, currency minor-unit enforcement, Storage `menu-images` bucket/RLS isolation, media quota &amp; cleanup state transitions, currency-change lock once items exist.
+- **`005`:** Owner/Manager menu category &amp; dish CRUD, Kitchen/Waiter `403`, cross-tenant FK isolation, currency minor-unit enforcement, `service_role`-only media publication RPCs, `storage.objects` direct `INSERT`/`DELETE` denial, `attached`-only `SELECT` policy, media quota &amp; cleanup state transitions, and `menu_currency_lock_version` lock once items exist.
 
 </details>
 
@@ -71,6 +71,7 @@ Executes true parallel PostgreSQL sessions via `psql` across `READ COMMITTED`, `
 - Concurrent onboarding quota exhaustion &amp; same-request idempotency races.
 - Concurrent invitation acceptance, quota exhaustion, and revoke-vs-accept races.
 - Concurrent settings updates (`S1`–`S3`), owner vs non-owner updates, and conflict serialization cleanly isolated from `updated_at` locks.
+- Concurrent menu &amp; storage races (`M005-C1`–`M005-C8`): `menu_currency_lock_version` `REPEATABLE READ` snapshot guard (`M005-C5`), post-lock membership revocation (`M005-C6`), concurrent byte-quota enforcement (`M005-C7`), and concurrent attachment optimistic version conflict (`M005-C8`).
 
 </details>
 

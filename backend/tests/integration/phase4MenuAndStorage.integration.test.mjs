@@ -11,6 +11,7 @@ const execFileAsync = promisify(execFile);
 
 const LOCAL_SUPABASE_URL = process.env.LOCAL_SUPABASE_URL || '';
 const LOCAL_PUBLISHABLE_KEY = process.env.LOCAL_SUPABASE_PUBLISHABLE_KEY || '';
+const LOCAL_SECRET_KEY = process.env.LOCAL_SUPABASE_SECRET_KEY || process.env.SUPABASE_SECRET_KEY || '';
 const LOCAL_DB_URL = process.env.LOCAL_DATABASE_URL || '';
 const FORBIDDEN = ['.supabase.co', '.supabase.com', 'amwjxkvvnraoynzkyfta'];
 
@@ -306,4 +307,111 @@ test('P4-E2E: Menu CRUD, Variants, Modifiers, Real Storage Upload/Replace/ACL, R
     headers: { Authorization: `Bearer ${ownerB.token}`, 'X-Restaurant-Id': restBId },
   });
   assert.equal(crossItemRes.status, 404);
+
+  // 10. Direct Storage bypass & trust-boundary security assertions (Phase 4.1 §28)
+  const ownerAClient = createClient(LOCAL_SUPABASE_URL, LOCAL_PUBLISHABLE_KEY, {
+    global: { headers: { Authorization: `Bearer ${ownerA.token}` } },
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+
+  // 10a. Direct authenticated client cannot reserve, commit, or mark cleanup via RPC
+  const directReserve = await ownerAClient.rpc('reserve_menu_item_media_upload', {
+    p_restaurant_id: restAId,
+    p_item_id: createdItem.id,
+    p_actor_user_id: ownerA.userId,
+    p_byte_size: 1024,
+    p_width: 100,
+    p_height: 100,
+    p_content_sha256: 'e'.repeat(64),
+  });
+  assert.ok(directReserve.error, 'Direct authenticated reserve_menu_item_media_upload must be denied');
+
+  // 10b. Direct authenticated client cannot upload unverified bytes into menu-images
+  const fakePath = `${restAId}/${createdItem.id}/${crypto.randomUUID()}.webp`;
+  const directUpload = await ownerAClient.storage
+    .from('menu-images')
+    .upload(fakePath, Buffer.from('<svg><script>alert(1)</script></svg>'), {
+      contentType: 'image/webp',
+    });
+  assert.ok(directUpload.error, 'Direct authenticated upload to menu-images must be denied');
+
+  // 10c. Direct authenticated client cannot overwrite or delete verified primary image
+  const directDelete = await ownerAClient.storage
+    .from('menu-images')
+    .remove([replaceJson.media.objectPath]);
+  assert.ok(
+    directDelete.error || (Array.isArray(directDelete.data) && directDelete.data.length === 0),
+    'Direct authenticated deletion of verified menu image must be denied'
+  );
+
+  // 10d. Malformed bytes with misleading image/webp MIME via Express rejected 400
+  const badForm = new FormData();
+  badForm.append('image', new Blob([Buffer.from('not-a-webp-image')], { type: 'image/webp' }), 'fake.webp');
+  badForm.append('version', String(verAfterAvail + 1));
+  const badUploadRes = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ownerA.token}`, 'X-Restaurant-Id': restAId },
+    body: badForm,
+  });
+  assert.equal(badUploadRes.status, 400);
+
+  // 10e. Missing version on POST /image rejected 400 (no null bypass)
+  const noVerForm = new FormData();
+  noVerForm.append('image', new Blob([validPng], { type: 'image/png' }), 'nover.png');
+  const noVerRes = await fetch(`${baseUrl}/api/restaurants/menu/items/${createdItem.id}/image`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ownerA.token}`, 'X-Restaurant-Id': restAId },
+    body: noVerForm,
+  });
+  assert.equal(noVerRes.status, 400);
+
+  // 10f. Reserved (unattached) object uploaded via service_role cannot be signed/downloaded by owner
+  assert.ok(LOCAL_SECRET_KEY, 'LOCAL_SUPABASE_SECRET_KEY is required for Storage security tests');
+  const adminClient = createClient(LOCAL_SUPABASE_URL, LOCAL_SECRET_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const adminReserve = await adminClient.rpc('reserve_menu_item_media_upload', {
+    p_restaurant_id: restAId,
+    p_item_id: createdItem.id,
+    p_actor_user_id: ownerA.userId,
+    p_byte_size: 32,
+    p_width: 100,
+    p_height: 100,
+    p_content_sha256: 'f'.repeat(64),
+  });
+  assert.equal(adminReserve.error, null);
+  const unattachedPath = adminReserve.data.objectPath;
+  await adminClient.storage
+    .from('menu-images')
+    .upload(unattachedPath, Buffer.alloc(32, 1), { contentType: 'image/webp' });
+
+  const signUnattached = await ownerAClient.storage.from('menu-images').createSignedUrl(unattachedPath, 60);
+  assert.ok(signUnattached.error || !signUnattached.data?.signedUrl, 'Unattached object must not be signable by authenticated');
+
+  // 10g. False cleanup claim ('deleted' while object still exists in storage.objects) rejected
+  const falseCleanup = await adminClient.rpc('mark_menu_item_media_cleanup_state', {
+    p_restaurant_id: restAId,
+    p_media_id: adminReserve.data.mediaId,
+    p_new_status: 'deleted',
+    p_failure_reason: null,
+  });
+  assert.ok(falseCleanup.error, 'Marking deleted while Storage object still exists must be rejected');
+
+  // Clean up test unattached object and mark deleted cleanly
+  await adminClient.storage.from('menu-images').remove([unattachedPath]);
+  const cleanCleanup = await adminClient.rpc('mark_menu_item_media_cleanup_state', {
+    p_restaurant_id: restAId,
+    p_media_id: adminReserve.data.mediaId,
+    p_new_status: 'deleted',
+    p_failure_reason: null,
+  });
+  assert.equal(cleanCleanup.error, null);
+
+  // 10h. Kitchen direct Supabase table read returns 0 rows
+  const kitchenClient = createClient(LOCAL_SUPABASE_URL, LOCAL_PUBLISHABLE_KEY, {
+    global: { headers: { Authorization: `Bearer ${kitchenA.token}` } },
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const kitchenDirect = await kitchenClient.from('menu_items').select('id').eq('restaurant_id', restAId);
+  assert.equal(kitchenDirect.data?.length ?? 0, 0);
 });

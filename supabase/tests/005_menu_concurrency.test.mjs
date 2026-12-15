@@ -47,6 +47,18 @@ const runAsAuth = (userId, isolation, bodySql) =>
     (err) => ({ ok: false, message: err.stderr || err.message })
   );
 
+const runAsServiceRole = (isolation, bodySql) =>
+  runPsql(`
+    BEGIN ISOLATION LEVEL ${isolation};
+    SELECT set_config('request.jwt.claim.role', 'service_role', true);
+    SET LOCAL ROLE service_role;
+    ${bodySql}
+    COMMIT;
+  `).then(
+    (out) => ({ ok: true, out }),
+    (err) => ({ ok: false, message: err.stderr || err.message })
+  );
+
 let ownerId;
 let restId;
 let cat1Id;
@@ -226,4 +238,169 @@ test('M005-C4: Concurrent decimal item creation vs 0-decimal JPY currency change
   assert.ok(!(cur === 'JPY' && Number(cnt) > 0), 'JPY currency must never coexist with fractional INR menu item');
 
   await runPsql(`DELETE FROM public.restaurants WHERE id = '${rCurId}'; DELETE FROM auth.users WHERE id = '${newOwner}';`);
+});
+
+test('M005-C5: Earlier REPEATABLE READ settings snapshot aborts with serialization_failure when a concurrent item commits before currency change', async () => {
+  const rrOwner = randomUUID();
+  await runPsql(`
+    INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+    VALUES ('${rrOwner}', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'm005-rr-${rrOwner}@local.test', 'x', now(), '{"provider":"email","providers":["email"]}', '{"full_name":"RR Owner"}', now(), now());
+  `);
+  const restOut = await runPsql(`
+    BEGIN;
+    SELECT set_config('request.jwt.claim.sub', '${rrOwner}', true);
+    SELECT set_config('request.jwt.claim.role', 'authenticated', true);
+    SET LOCAL ROLE authenticated;
+    SELECT public.onboard_restaurant_owner(
+      '${randomUUID()}', 'RR Owner', 'RR Bistro', 'rr-bistro-${rrOwner.slice(0, 8)}',
+      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'INR', 'Asia/Kolkata', 5
+    ) -> 'restaurant' ->> 'id';
+    COMMIT;
+  `);
+  const rRrId = extractUuid(restOut);
+  const cRes = await runAsAuth(
+    rrOwner,
+    'READ COMMITTED',
+    `SELECT public.create_menu_category('${rRrId}', 'Mains', NULL, true) ->> 'id';`
+  );
+  const cId = extractUuid(cRes.out);
+
+  // Tx1 starts REPEATABLE READ, takes snapshot before any item exists, waits 0.6s, then attempts JPY switch.
+  // Tx2 waits 0.2s, creates & commits an INR item (bumping menu_currency_lock_version).
+  const [rSettings, rItem] = await Promise.all([
+    runAsAuth(
+      rrOwner,
+      'REPEATABLE READ',
+      `
+      SELECT count(*) FROM public.menu_items WHERE restaurant_id = '${rRrId}';
+      SELECT pg_sleep(0.6);
+      SELECT public.update_restaurant_settings('${rRrId}', 1, 'RR Bistro', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'JPY', 'Asia/Kolkata', 5);
+      `
+    ),
+    (async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      return runAsAuth(
+        rrOwner,
+        'READ COMMITTED',
+        `SELECT public.create_menu_item('${rRrId}', '${cId}', 'Butter Naan', NULL, 85.50);`
+      );
+    })(),
+  ]);
+
+  assert.equal(rItem.ok, true, 'Item creation must succeed');
+  assert.equal(rSettings.ok, false, 'Earlier REPEATABLE READ settings update must abort');
+  assert.match(rSettings.message, /serialize|concurrent update|CURRENCY_CHANGE_RESTRICTED/i);
+
+  const finalState = await runPsql(`
+    SELECT r.currency || ':' || r.settings_version || ':' || (SELECT count(*) FROM public.menu_items WHERE restaurant_id = r.id)
+    FROM public.restaurants r WHERE r.id = '${rRrId}';
+  `);
+  assert.equal(finalState, 'INR:1:1', 'Venue must remain INR with settings_version=1 and 1 item');
+  await runPsql(`DELETE FROM public.restaurants WHERE id = '${rRrId}'; DELETE FROM auth.users WHERE id = '${rrOwner}';`);
+});
+
+test('M005-C6: Concurrent menu creation vs membership revocation enforces post-lock authorization cleanly', async () => {
+  const mgrId = randomUUID();
+  await runPsql(`
+    INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+    VALUES ('${mgrId}', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'm005-mgr-${mgrId}@local.test', 'x', now(), '{"provider":"email","providers":["email"]}', '{"full_name":"Mgr"}', now(), now());
+    INSERT INTO public.profiles (id, full_name, is_active) VALUES ('${mgrId}', 'Mgr', true);
+    INSERT INTO public.restaurant_members (restaurant_id, user_id, role, is_active) VALUES ('${restId}', '${mgrId}', 'manager', true);
+  `);
+
+  const [rRevoke, rCreate] = await Promise.all([
+    runPsql(`
+      BEGIN ISOLATION LEVEL READ COMMITTED;
+      SELECT id FROM public.restaurants WHERE id = '${restId}' FOR UPDATE;
+      SELECT pg_sleep(0.3);
+      UPDATE public.restaurant_members SET is_active = false WHERE restaurant_id = '${restId}' AND user_id = '${mgrId}';
+      COMMIT;
+    `).then(() => ({ ok: true }), (err) => ({ ok: false, message: err.message })),
+    (async () => {
+      await new Promise((r) => setTimeout(r, 100));
+      return runAsAuth(
+        mgrId,
+        'READ COMMITTED',
+        `SELECT public.create_menu_item('${restId}', '${cat1Id}', 'Post-Revoke Item', NULL, 99);`
+      );
+    })(),
+  ]);
+
+  assert.equal(rRevoke.ok, true);
+  assert.equal(rCreate.ok, false, 'Manager waiting on restaurant lock must be rejected after revocation commits');
+  await runPsql(`DELETE FROM public.restaurant_members WHERE user_id = '${mgrId}'; DELETE FROM public.profiles WHERE id = '${mgrId}'; DELETE FROM auth.users WHERE id = '${mgrId}';`);
+});
+
+test('M005-C7: Concurrent Storage upload reservations never exceed byte quota limit', async () => {
+  // Temporarily tighten max_total_storage_bytes_per_restaurant in test-only transaction? No, test with 3 parallel 40MB?
+  // Note: max_image_bytes is 5MB, max_pending_reservations is 20, so test 25 concurrent 100KB reservations -> at most 20 succeed!
+  const results = await Promise.all(
+    Array.from({ length: 22 }, (_, i) =>
+      runAsServiceRole(
+        'READ COMMITTED',
+        `SELECT public.reserve_menu_item_media_upload('${restId}', '${itemId}', '${ownerId}', 102400, 400, 300, '${String(i).padStart(64, 'a')}');`
+      )
+    )
+  );
+  const wins = results.filter((r) => r.ok).length;
+  assert.ok(wins <= 20 && wins >= 1, `Pending reservations must stay <= 20 (got ${wins})`);
+  const quotaRow = await runPsql(`
+    SELECT total_storage_bytes FROM public.restaurant_menu_storage_quotas WHERE restaurant_id = '${restId}';
+  `);
+  assert.equal(Number(quotaRow), wins * 102400, 'Reserved bytes must be reflected immediately in restaurant_menu_storage_quotas');
+  await runPsql(`
+    DELETE FROM public.menu_item_media WHERE restaurant_id = '${restId}' AND status = 'reserved';
+    SELECT public.internal_recompute_menu_storage_quotas('${restId}');
+  `);
+});
+
+test('M005-C8: Concurrent attachment vs attachment on the same expected_item_version allows exactly 1 winner', async () => {
+  const m1 = extractUuid(
+    (
+      await runAsServiceRole(
+        'READ COMMITTED',
+        `SELECT public.reserve_menu_item_media_upload('${restId}', '${itemId}', '${ownerId}', 2048, 400, 300, '${'c'.repeat(64)}') ->> 'mediaId';`
+      )
+    ).out
+  );
+  const m2 = extractUuid(
+    (
+      await runAsServiceRole(
+        'READ COMMITTED',
+        `SELECT public.reserve_menu_item_media_upload('${restId}', '${itemId}', '${ownerId}', 2048, 400, 300, '${'d'.repeat(64)}') ->> 'mediaId';`
+      )
+    ).out
+  );
+  const p1 = `${restId}/${itemId}/${m1}.webp`;
+  const p2 = `${restId}/${itemId}/${m2}.webp`;
+  const curVer = Number(await runPsql(`SELECT version FROM public.menu_items WHERE id = '${itemId}';`));
+
+  // Seed physical storage.objects rows matching reserved metadata for pure DB concurrency test
+  await runPsql(`
+    INSERT INTO storage.objects (bucket_id, name, metadata)
+    VALUES
+      ('menu-images', '${p1}', '{"size":2048,"mimetype":"image/webp"}'::jsonb),
+      ('menu-images', '${p2}', '{"size":2048,"mimetype":"image/webp"}'::jsonb);
+  `);
+
+  const [a1, a2] = await Promise.all([
+    runAsServiceRole(
+      'READ COMMITTED',
+      `SELECT public.commit_menu_item_media_attachment('${restId}', '${itemId}', '${m1}', '${ownerId}', ${curVer});`
+    ),
+    runAsServiceRole(
+      'READ COMMITTED',
+      `SELECT public.commit_menu_item_media_attachment('${restId}', '${itemId}', '${m2}', '${ownerId}', ${curVer});`
+    ),
+  ]);
+
+  assert.equal(Number(a1.ok) + Number(a2.ok), 1, 'Exactly one attachment must win for the same item version');
+  const loserMsg = a1.ok ? a2.message : a1.message;
+  assert.match(loserMsg, /MENU_VERSION_CONFLICT|updated by another session/i);
+
+  await runPsql(`
+    UPDATE public.menu_items SET primary_media_id = NULL WHERE id = '${itemId}';
+    DELETE FROM public.menu_item_media WHERE id IN ('${m1}', '${m2}');
+    SELECT public.internal_recompute_menu_storage_quotas('${restId}');
+  `);
 });

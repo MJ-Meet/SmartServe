@@ -2,8 +2,11 @@ import { createTenantApiClient } from './tenantApiClient';
 
 const unwrap = (promise) => promise.then((res) => res.data);
 
-export const createMenuService = (restaurantId) => {
-  const client = createTenantApiClient({ restaurantId });
+export const createMenuService = (clientOrRestaurantId) => {
+  const client =
+    clientOrRestaurantId && typeof clientOrRestaurantId.get === 'function'
+      ? clientOrRestaurantId
+      : createTenantApiClient({ restaurantId: clientOrRestaurantId });
 
   return {
     getSummary: (signal) => unwrap(client.get('/restaurants/menu/summary', { signal })),

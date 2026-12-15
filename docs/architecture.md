@@ -79,7 +79,7 @@ flowchart LR
 
 ### 1 · Stateless Authentication & Layered Middleware
 1. **Direct Supabase Auth (PKCE) in React:** Browser authenticates directly via `VITE_SUPABASE_URL` + `VITE_SUPABASE_PUBLISHABLE_KEY` (`flowType: 'pkce'`, `detectSessionInUrl: false`).
-2. **Stateless Backend Client Factory (`backend/src/config/supabase.js`):** Every client disables `persistSession`, `autoRefreshToken`, and `detectSessionInUrl`. `createUserScopedClient(token)` attaches the caller's Bearer JWT + `SUPABASE_PUBLISHABLE_KEY` so PostgreSQL evaluates RLS as `auth.uid()`. No `SUPABASE_SECRET_KEY` is required.
+2. **Stateless Backend Client Factory (`backend/src/config/supabase.js`):** Every client disables `persistSession`, `autoRefreshToken`, and `detectSessionInUrl`. `createUserScopedClient(token)` attaches the caller's Bearer JWT + `SUPABASE_PUBLISHABLE_KEY` so PostgreSQL evaluates RLS as `auth.uid()`. `SUPABASE_SECRET_KEY` is isolated strictly to `createMediaPublisherClient()` inside `backend/src/services/menuMedia.service.js` for verified menu image publication and Storage cleanup (never used in general app routes).
 3. **Three-Layer Pipeline:**
    - `requireAuth` → validates JWT and binds `req.authUser` + `req.supabase` *(intentionally omits profile requirement for `/api/restaurants/onboard` &amp; `/api/invitations/accept`)*.
    - `requireActiveProfile` → confirms active `public.profiles` row under RLS.
@@ -131,7 +131,7 @@ flowchart LR
 
 <br/>
 
-1. **Menu Management &amp; Private Storage (Phase 4 — Implemented on review branch):** `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, and `menu_item_media` with composite `(restaurant_id, ...)` foreign keys, `multer` + `sharp` server-side WebP sanitization, private Supabase Storage bucket `menu-images`, signed URLs, and currency-change lock once dishes exist.
+1. **Menu Management &amp; Private Storage (Phase 4 / 4.1 — Hardened on `feat/phase4-menu-management`):** `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, and `menu_item_media` (with `content_sha256` + `expected_item_version`) using composite `(restaurant_id, ...)` foreign keys, `multer` + `sharp` server-side WebP sanitization (`5 MB` max, `1200×900` max), private Supabase Storage bucket `menu-images` (`<restaurant_id>/<item_id>/<media_id>.webp`), isolated `SUPABASE_SECRET_KEY` media publication + `service_role`-gated lifecycle RPCs, `300s` signed URLs via user-scoped `req.supabase`, and `menu_currency_lock_version` `REPEATABLE READ` currency-change lock once dishes exist (`57/57` audit, `M005-C1..C8`).
 2. **Tables &amp; Signed QR (Phase 5+):** Composite-FK `tables` and signed QR tokens.
 2. **Express-Gated Guest QR Ordering (Phases 6–7):** Server-side `qr_code_token`, `session_token`, canonical pricing from `menu_items`, and per-IP/session rate limiting — zero anonymous DB writes.
 3. **Socket.IO Continuous Revalidation (Mandatory Before Phases 8–10):** Post-handshake eviction/reconciliation on JWT expiration, logout, membership revocation, profile deactivation, role changes, and workspace switches (see [`docs/security.md`](security.md)).

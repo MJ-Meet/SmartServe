@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { useNavigationBlocker } from '../hooks/useNavigationBlocker';
 import { createMenuService } from '../services/menuService';
 const isCanceledError = (err) =>
   err?.code === 'WORKSPACE_CHANGED' ||
@@ -33,10 +34,14 @@ const DIETARY_LABELS = Object.fromEntries(DIETARY_OPTIONS.map((d) => [d.value, d
 
 export function MenuManagementPage() {
   const { restaurantId: paramRestaurantId } = useParams();
-  const { activeRestaurant, activeMembership, activeRole, activeWorkspace } = useAppContext();
+  const { activeRestaurant, activeMembership, activeRole, activeWorkspace, getTenantApiClient } =
+    useAppContext();
   const currentRestaurant = activeRestaurant || activeWorkspace?.restaurant || null;
   const restaurantId = paramRestaurantId || currentRestaurant?.id || '';
-  const { sessionEpoch } = useAuth();
+  const { sessionEpoch, isAuthenticated } = useAuth();
+  const isVerifiedWorkspace = Boolean(
+    restaurantId && (!paramRestaurantId || currentRestaurant?.id === paramRestaurantId)
+  );
 
   const role = activeRole || activeMembership?.role || activeWorkspace?.membership?.role;
   const isAdmin = role === 'owner' || role === 'manager';
@@ -71,12 +76,38 @@ export function MenuManagementPage() {
   const [confirmState, setConfirmState] = useState({ open: false, type: null, payload: null });
   const [togglingIds, setTogglingIds] = useState({});
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [categoryModalDirty, setCategoryModalDirty] = useState(false);
 
   const loadGenRef = useRef(0);
-  const service = useMemo(
-    () => (restaurantId ? createMenuService(restaurantId) : null),
-    [restaurantId]
+  const activeContextKeyRef = useRef('');
+  activeContextKeyRef.current = `${restaurantId}:${sessionEpoch}:${isAdmin ? 'admin' : 'restricted'}`;
+  const refreshingUrlsRef = useRef(false);
+
+  const service = useMemo(() => {
+    if (!isVerifiedWorkspace) return null;
+    const tenantClient =
+      typeof getTenantApiClient === 'function' ? getTenantApiClient() : restaurantId;
+    return createMenuService(tenantClient);
+  }, [isVerifiedWorkspace, getTenantApiClient, restaurantId, sessionEpoch]);
+
+  const shouldBlockNavigation = Boolean(
+    (editorDirty || categoryModalDirty) &&
+      isAdmin &&
+      isVerifiedWorkspace &&
+      isAuthenticated !== false
   );
+  const navBlocker = useNavigationBlocker(shouldBlockNavigation);
+
+  useEffect(() => {
+    if (!shouldBlockNavigation || typeof window === 'undefined') return undefined;
+    const handleBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [shouldBlockNavigation]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -87,11 +118,19 @@ export function MenuManagementPage() {
   }, [searchInput]);
 
   const loadMetadata = useCallback(
-    async (signal) => {
+    async (signal, expectedContext, gen) => {
+      if (!service) return;
       const [sumRes, catRes] = await Promise.all([
         service.getSummary(signal),
         service.listCategories({ includeArchived: true, signal }),
       ]);
+      if (
+        signal?.aborted ||
+        gen !== loadGenRef.current ||
+        activeContextKeyRef.current !== expectedContext
+      ) {
+        return;
+      }
       setSummaryData(sumRes.data);
       setCategories(catRes.data.categories || []);
     },
@@ -99,7 +138,8 @@ export function MenuManagementPage() {
   );
 
   const loadItems = useCallback(
-    async (signal) => {
+    async (signal, expectedContext, gen) => {
+      if (!service) return;
       const params = {
         page,
         pageSize: 12,
@@ -112,6 +152,13 @@ export function MenuManagementPage() {
         ...(dietaryFilter ? { dietaryType: dietaryFilter } : {}),
       };
       const res = await service.listItems(params, signal);
+      if (
+        signal?.aborted ||
+        gen !== loadGenRef.current ||
+        activeContextKeyRef.current !== expectedContext
+      ) {
+        return;
+      }
       setItems(res.data.items || []);
       setPagination(res.data.pagination || { page: 1, pageSize: 12, totalCount: 0, totalPages: 1 });
       setSelectedIds([]);
@@ -119,59 +166,127 @@ export function MenuManagementPage() {
     [service, page, sortBy, sortDir, showArchivedTab, debouncedSearch, selectedCategoryId, availabilityFilter, dietaryFilter]
   );
 
-  const refreshAll = useCallback(async () => {
-    if (!isAdmin) return;
-    const gen = ++loadGenRef.current;
-    const controller = new AbortController();
-    setListLoading(true);
-    setError('');
-    try {
-      await Promise.all([loadMetadata(controller.signal), loadItems(controller.signal)]);
-    } catch (err) {
-      if (isCanceledError(err) || controller.signal.aborted || gen !== loadGenRef.current) return;
-      setError(err?.response?.data?.error?.message || err?.message || 'Unable to load menu.');
-    } finally {
-      if (gen === loadGenRef.current) {
-        setLoading(false);
-        setListLoading(false);
+  const refreshAll = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!isAdmin || !service) return;
+      const gen = ++loadGenRef.current;
+      const expectedContext = `${restaurantId}:${sessionEpoch}:${isAdmin ? 'admin' : 'restricted'}`;
+      const controller = new AbortController();
+      if (!silent) {
+        setListLoading(true);
+        setError('');
       }
-    }
-  }, [isAdmin, loadMetadata, loadItems]);
+      try {
+        await Promise.all([
+          loadMetadata(controller.signal, expectedContext, gen),
+          loadItems(controller.signal, expectedContext, gen),
+        ]);
+      } catch (err) {
+        if (
+          isCanceledError(err) ||
+          controller.signal.aborted ||
+          gen !== loadGenRef.current ||
+          activeContextKeyRef.current !== expectedContext
+        ) {
+          return;
+        }
+        if (!silent) {
+          setError(err?.response?.data?.error?.message || err?.message || 'Unable to load menu.');
+        }
+      } finally {
+        if (
+          !silent &&
+          gen === loadGenRef.current &&
+          activeContextKeyRef.current === expectedContext
+        ) {
+          setLoading(false);
+          setListLoading(false);
+        }
+      }
+    },
+    [isAdmin, service, restaurantId, sessionEpoch, loadMetadata, loadItems]
+  );
 
+  // Synchronously wipe previous-tenant state on workspace, session, or role change
   useEffect(() => {
+    loadGenRef.current += 1;
     setLoading(true);
+    setSummaryData(null);
+    setCategories([]);
+    setItems([]);
+    setPagination({ page: 1, pageSize: 12, totalCount: 0, totalPages: 1 });
     setSelectedCategoryId('');
     setAvailabilityFilter('');
     setDietaryFilter('');
     setShowArchivedTab(false);
     setPage(1);
     setSelectedIds([]);
-  }, [restaurantId, sessionEpoch]);
+    setCategoryModalOpen(false);
+    setEditorState({ open: false, item: null });
+    setConfirmState({ open: false, type: null, payload: null });
+    setActionError('');
+    setActionNotice('');
+    setEditorDirty(false);
+    setCategoryModalDirty(false);
+  }, [restaurantId, sessionEpoch, isAdmin]);
 
   useEffect(() => {
-    if (!isAdmin) {
+    if (!isAdmin || !service) {
       setLoading(false);
       return undefined;
     }
     const controller = new AbortController();
     const gen = ++loadGenRef.current;
+    const expectedContext = `${restaurantId}:${sessionEpoch}:${isAdmin ? 'admin' : 'restricted'}`;
     setListLoading(true);
     setError('');
 
-    Promise.all([loadMetadata(controller.signal), loadItems(controller.signal)])
+    Promise.all([
+      loadMetadata(controller.signal, expectedContext, gen),
+      loadItems(controller.signal, expectedContext, gen),
+    ])
       .catch((err) => {
-        if (isCanceledError(err) || controller.signal.aborted || gen !== loadGenRef.current) return;
+        if (
+          isCanceledError(err) ||
+          controller.signal.aborted ||
+          gen !== loadGenRef.current ||
+          activeContextKeyRef.current !== expectedContext
+        ) {
+          return;
+        }
         setError(err?.response?.data?.error?.message || err?.message || 'Unable to load menu.');
       })
       .finally(() => {
-        if (gen === loadGenRef.current) {
+        if (gen === loadGenRef.current && activeContextKeyRef.current === expectedContext) {
           setLoading(false);
           setListLoading(false);
         }
       });
 
-    return () => controller.abort();
-  }, [isAdmin, loadMetadata, loadItems, restaurantId, sessionEpoch]);
+    return () => {
+      controller.abort();
+    };
+  }, [isAdmin, service, loadMetadata, loadItems, restaurantId, sessionEpoch]);
+
+  // Proactively refresh short-lived 300s signed URLs while visible
+  useEffect(() => {
+    if (!isAdmin || !service) return undefined;
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        refreshAll({ silent: true });
+      }
+    }, 270000);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, [isAdmin, service, refreshAll]);
+
+  const handleSignedImageError = () => {
+    if (refreshingUrlsRef.current || !service) return;
+    refreshingUrlsRef.current = true;
+    refreshAll({ silent: true }).finally(() => {
+      refreshingUrlsRef.current = false;
+    });
+  };
 
   if (!isAdmin) {
     return (
@@ -219,17 +334,34 @@ export function MenuManagementPage() {
   };
 
   const handleSaveItem = async ({ itemId, payload, pendingFile }) => {
+    const expectedContext = activeContextKeyRef.current;
     let savedRes;
     if (itemId) {
       savedRes = await service.updateItem(itemId, payload);
     } else {
       savedRes = await service.createItem(payload);
-      const createdId = savedRes?.data?.item?.id;
-      const createdVer = savedRes?.data?.item?.version;
-      if (createdId && pendingFile) {
-        await service.uploadItemImage(createdId, pendingFile, createdVer);
+      const createdItem = savedRes?.data?.item;
+      if (createdItem?.id && pendingFile) {
+        try {
+          await service.uploadItemImage(createdItem.id, pendingFile, createdItem.version);
+        } catch (uploadErr) {
+          if (activeContextKeyRef.current === expectedContext) {
+            setActionNotice(`Dish "${createdItem.name}" created, but photo upload failed.`);
+            await refreshAll();
+          }
+          const partialErr = new Error(
+            uploadErr?.response?.data?.error?.message ||
+              uploadErr?.message ||
+              'Photo upload failed after dish creation.'
+          );
+          partialErr.code = 'PARTIAL_IMAGE_UPLOAD_FAILED';
+          partialErr.createdItem = createdItem;
+          partialErr.response = uploadErr?.response;
+          throw partialErr;
+        }
       }
     }
+    if (activeContextKeyRef.current !== expectedContext) return null;
     setActionNotice(itemId ? 'Dish updated.' : 'Dish created.');
     await refreshAll();
     return savedRes?.data?.item;
@@ -646,6 +778,7 @@ export function MenuManagementPage() {
                                   src={item.imageUrl}
                                   alt={item.name}
                                   loading="lazy"
+                                  onError={handleSignedImageError}
                                   width={48}
                                   height={36}
                                   className="h-9 w-12 shrink-0 rounded-lg border border-stone-200 object-cover"
@@ -856,6 +989,7 @@ export function MenuManagementPage() {
         isOpen={categoryModalOpen}
         onClose={() => setCategoryModalOpen(false)}
         categories={categories}
+        onDirtyChange={setCategoryModalDirty}
         onCreateCategory={async (payload) => {
           await service.createCategory(payload);
           await refreshAll();
@@ -899,14 +1033,32 @@ export function MenuManagementPage() {
           await refreshAll();
           return res.data;
         }}
+        onDirtyChange={setEditorDirty}
       />
 
       <ConfirmActionDialog
-        isOpen={confirmState.open}
+        open={navBlocker.state === 'blocked'}
+        title="Discard unsaved menu changes?"
+        description="You have unsaved changes in your menu editor. Leaving now will discard your unsaved draft."
+        confirmLabel="Discard & leave"
+        cancelLabel="Stay on menu"
+        tone="danger"
+        onCancel={() => navBlocker.reset?.()}
+        onConfirm={() => {
+          setEditorDirty(false);
+          setCategoryModalDirty(false);
+          setEditorState({ open: false, item: null });
+          setCategoryModalOpen(false);
+          navBlocker.proceed?.();
+        }}
+      />
+
+      <ConfirmActionDialog
+        open={confirmState.open}
         title={confirmState.type === 'bulk_archive' ? 'Archive selected dishes?' : 'Archive dish?'}
         description="Archived dishes are removed from active management and hidden from previews, but can be restored later."
         confirmLabel="Archive"
-        confirmTone="danger"
+        tone="danger"
         onCancel={() => setConfirmState({ open: false, type: null, payload: null })}
         onConfirm={handleConfirmDialog}
       />
