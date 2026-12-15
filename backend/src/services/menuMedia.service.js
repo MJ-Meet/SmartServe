@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import { createMediaPublisherClient } from '../config/supabase.js';
 import { AppError } from '../utils/AppError.js';
 
 export const MENU_IMAGES_BUCKET = 'menu-images';
@@ -114,6 +116,7 @@ export const validateAndOptimizeMenuImage = async (buffer) => {
       width: info.width,
       height: info.height,
       mimeType: 'image/webp',
+      sha256: createHash('sha256').update(data).digest('hex'),
     };
   } catch (err) {
     if (err instanceof AppError) throw err;
@@ -143,31 +146,40 @@ const safeMarkCleanupState = async (supabase, params) => {
 
 export const uploadAndAttachMenuItemImage = async ({
   supabase,
+  actorUserId,
   restaurantId,
   itemId,
   fileBuffer,
   expectedItemVersion,
+  mediaPublisherClient = null,
 }) => {
-  const optimized = await validateAndOptimizeMenuImage(fileBuffer);
+  if (!Number.isInteger(expectedItemVersion) || expectedItemVersion < 1) {
+    throw new AppError('A valid expected item version is required for image upload.', 400, 'INVALID_VERSION');
+  }
 
-  // 1. Reserve media row and enforce restaurant/user quotas inside PostgreSQL
-  const { data: reservation, error: reserveErr } = await supabase.rpc(
+  const optimized = await validateAndOptimizeMenuImage(fileBuffer);
+  const publisher = mediaPublisherClient || createMediaPublisherClient();
+
+  // 1. Reserve media row and enforce restaurant/user quotas via trusted publisher RPC
+  const { data: reservation, error: reserveErr } = await publisher.rpc(
     'reserve_menu_item_media_upload',
     {
       p_restaurant_id: restaurantId,
       p_item_id: itemId,
+      p_actor_user_id: actorUserId,
       p_byte_size: optimized.byteSize,
       p_width: optimized.width,
       p_height: optimized.height,
+      p_content_sha256: optimized.sha256,
     }
   );
   if (reserveErr) throw reserveErr;
 
   const { mediaId, objectPath } = reservation;
 
-  // 2. Upload optimized WebP directly via the authenticated caller's user-scoped client
-  //    (enforced by Migration 005 Storage RLS on bucket 'menu-images').
-  const { error: uploadErr } = await supabase.storage
+  // 2. Upload sharp-sanitized WebP bytes via trusted server publisher only
+  //    (direct authenticated client uploads to 'menu-images' are blocked by Storage RLS).
+  const { error: uploadErr } = await publisher.storage
     .from(MENU_IMAGES_BUCKET)
     .upload(objectPath, optimized.buffer, {
       contentType: 'image/webp',
@@ -176,7 +188,7 @@ export const uploadAndAttachMenuItemImage = async ({
     });
 
   if (uploadErr) {
-    await safeMarkCleanupState(supabase, {
+    await safeMarkCleanupState(publisher, {
       p_restaurant_id: restaurantId,
       p_media_id: mediaId,
       p_new_status: 'failed',
@@ -190,26 +202,28 @@ export const uploadAndAttachMenuItemImage = async ({
     );
   }
 
-  // 3. Atomically attach new media & mark any previous primary image as deletion_pending
+  // 3. Atomically verify storage.objects existence & metadata, attach new media,
+  //    and mark any previous primary image as deletion_pending
   let attachment;
   try {
-    const { data: attachData, error: attachErr } = await supabase.rpc(
+    const { data: attachData, error: attachErr } = await publisher.rpc(
       'commit_menu_item_media_attachment',
       {
         p_restaurant_id: restaurantId,
         p_item_id: itemId,
         p_media_id: mediaId,
-        p_expected_item_version: expectedItemVersion ?? null,
+        p_actor_user_id: actorUserId,
+        p_expected_item_version: expectedItemVersion,
       }
     );
     if (attachErr) throw attachErr;
     attachment = attachData;
   } catch (err) {
     // Roll back uploaded orphan object safely if attachment fails (e.g., version conflict)
-    const { error: rollbackRemoveErr } = await supabase.storage
+    const { error: rollbackRemoveErr } = await publisher.storage
       .from(MENU_IMAGES_BUCKET)
       .remove([objectPath]);
-    await safeMarkCleanupState(supabase, {
+    await safeMarkCleanupState(publisher, {
       p_restaurant_id: restaurantId,
       p_media_id: mediaId,
       p_new_status: rollbackRemoveErr ? 'failed' : 'deleted',
@@ -220,18 +234,18 @@ export const uploadAndAttachMenuItemImage = async ({
 
   // 4. Best-effort cleanup of replaced obsolete Storage object (never breaks item state if delete fails)
   if (attachment.previousMediaId && attachment.previousObjectPath) {
-    const { error: removePrevErr } = await supabase.storage
+    const { error: removePrevErr } = await publisher.storage
       .from(MENU_IMAGES_BUCKET)
       .remove([attachment.previousObjectPath]);
-    if (!removePrevErr) {
-      await safeMarkCleanupState(supabase, {
-        p_restaurant_id: restaurantId,
-        p_media_id: attachment.previousMediaId,
-        p_new_status: 'deleted',
-      });
-    }
+    await safeMarkCleanupState(publisher, {
+      p_restaurant_id: restaurantId,
+      p_media_id: attachment.previousMediaId,
+      p_new_status: removePrevErr ? 'failed' : 'deleted',
+      p_failure_reason: removePrevErr ? removePrevErr.message || 'Obsolete object removal failed' : null,
+    });
   }
 
+  // Sign URL using caller's user-scoped client under Storage RLS (status = 'attached' only)
   const signedUrl = await createSignedMenuImageUrl(supabase, objectPath);
 
   return {
@@ -250,29 +264,35 @@ export const uploadAndAttachMenuItemImage = async ({
 };
 
 export const removeMenuItemImage = async ({
-  supabase,
+  actorUserId,
   restaurantId,
   itemId,
   expectedItemVersion,
+  mediaPublisherClient = null,
 }) => {
-  const { data, error } = await supabase.rpc('detach_menu_item_media', {
+  if (!Number.isInteger(expectedItemVersion) || expectedItemVersion < 1) {
+    throw new AppError('A valid expected item version is required to remove an image.', 400, 'INVALID_VERSION');
+  }
+
+  const publisher = mediaPublisherClient || createMediaPublisherClient();
+  const { data, error } = await publisher.rpc('detach_menu_item_media', {
     p_restaurant_id: restaurantId,
     p_item_id: itemId,
+    p_actor_user_id: actorUserId,
     p_expected_item_version: expectedItemVersion,
   });
   if (error) throw error;
 
   if (data?.previousMediaId && data?.previousObjectPath) {
-    const { error: removeErr } = await supabase.storage
+    const { error: removeErr } = await publisher.storage
       .from(MENU_IMAGES_BUCKET)
       .remove([data.previousObjectPath]);
-    if (!removeErr) {
-      await safeMarkCleanupState(supabase, {
-        p_restaurant_id: restaurantId,
-        p_media_id: data.previousMediaId,
-        p_new_status: 'deleted',
-      });
-    }
+    await safeMarkCleanupState(publisher, {
+      p_restaurant_id: restaurantId,
+      p_media_id: data.previousMediaId,
+      p_new_status: removeErr ? 'failed' : 'deleted',
+      p_failure_reason: removeErr ? removeErr.message || 'Image removal from storage failed' : null,
+    });
   }
 
   return {

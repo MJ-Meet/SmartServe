@@ -117,6 +117,26 @@ const P0001_HINT_MAP = Object.freeze({
     message:
       'Restaurant settings were updated by another session. Reload the latest values before saving your changes.',
   },
+  STORAGE_OBJECT_MISSING: {
+    statusCode: 400,
+    code: 'STORAGE_OBJECT_MISSING',
+    message: 'The uploaded menu image could not be verified in secure storage.',
+  },
+  STORAGE_OBJECT_MISMATCH: {
+    statusCode: 409,
+    code: 'STORAGE_OBJECT_MISMATCH',
+    message: 'Uploaded storage object metadata does not match the verified image record.',
+  },
+  INVALID_MEDIA_STATE_TRANSITION: {
+    statusCode: 409,
+    code: 'INVALID_MEDIA_STATE_TRANSITION',
+    message: 'The requested media lifecycle state transition is not permitted.',
+  },
+  STORAGE_OBJECT_STILL_EXISTS: {
+    statusCode: 409,
+    code: 'STORAGE_OBJECT_STILL_EXISTS',
+    message: 'Media cannot be marked deleted while the object still exists in storage.',
+  },
 });
 
 const FORBIDDEN_HINT_MAP = Object.freeze({

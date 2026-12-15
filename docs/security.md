@@ -132,7 +132,7 @@ flowchart LR
 
 **Commercial Launch Gate Checklist:**
 - Hosted Migrations `001`–`004`: ✅ **Deployed &amp; audited (`87/87 PASS, 0 FAIL`)** on `amwjxkvvnraoynzkyfta` (PostgreSQL `17.12`).
-- Migration `005` (`20261215100000_menu_management_and_storage.sql`): ⏳ **Verified locally (`49/49 PASS`, Storage RLS, `multer` + `sharp` WebP re-encoding, currency-change lock)**; pending hosted deployment approval.
+- Migration `005` (`20261215100000_menu_management_and_storage.sql`): ⏳ **Verified locally (`57/57 PASS, 0 FAIL` + `8/8` `M005-C1..C8` concurrency, isolated `SUPABASE_SECRET_KEY` media publisher, direct `storage.objects` client `INSERT`/`DELETE` removed, `attached`-only `300s` signed URLs, `5 MB` / `1200×900` `sharp` WebP re-encoding, `menu_currency_lock_version` `REPEATABLE READ` guard)**; pending hosted deployment approval.
 - Custom SMTP provider &amp; production Auth Site URL / redirect allow-list / enumeration review: ⏳ Pending pre-launch.
 - Legal Terms of Service &amp; Privacy Policy replacing provisional placeholder: ⏳ Pending pre-launch.
 - Express-gated Guest QR ordering (`qr_code_token`, `session_token`, canonical `menu_items` pricing, rate limiting): ⏳ Phases 5–7.

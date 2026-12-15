@@ -17,6 +17,8 @@ const STATELESS_BACKEND_AUTH_OPTIONS = Object.freeze({
 const normalizedSupabaseUrl = env.supabaseUrl.replace(/\/+$/, '');
 
 export const isSupabaseConfigured = Boolean(normalizedSupabaseUrl && env.supabasePublishableKey);
+export const isMediaPublisherConfigured = () =>
+  Boolean(normalizedSupabaseUrl && (process.env.SUPABASE_SECRET_KEY?.trim() || env.supabaseSecretKey));
 
 /**
  * Public stateless Supabase client using ONLY the publishable key.
@@ -56,6 +58,26 @@ export const createUserScopedClient = (accessToken) => {
         Authorization: `Bearer ${accessToken}`,
       },
     },
+  });
+};
+
+/**
+ * Narrowly scoped server media publisher client using SUPABASE_SECRET_KEY.
+ * Permitted ONLY inside menuMedia.service.js after Express authentication,
+ * restaurant RBAC, and sharp image sanitization have succeeded.
+ */
+export const createMediaPublisherClient = () => {
+  const secretKey = process.env.SUPABASE_SECRET_KEY?.trim() || env.supabaseSecretKey;
+  if (!normalizedSupabaseUrl || !secretKey) {
+    throw new AppError(
+      'Media storage publisher is not configured on the server',
+      503,
+      'MEDIA_STORAGE_NOT_CONFIGURED'
+    );
+  }
+
+  return createClient(normalizedSupabaseUrl, secretKey, {
+    auth: STATELESS_BACKEND_AUTH_OPTIONS,
   });
 };
 

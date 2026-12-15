@@ -635,6 +635,25 @@ flowchart TD
 
 ---
 
+## ✦ Roadmap
+
+```text
+ ✅ Phase 1   Infrastructure, Supabase schema, RLS, JWT + RBAC, Socket.IO handshake
+ ✅ Phase 2   Authentication · restaurant onboarding · workspaces · staff invitations
+ ✅ Phase 3   Owner dashboard · restaurant settings · Blender-rendered visuals
+ ✅ Phase 4   Menu management, variants, add-ons & private WebP storage (pending hosted M005)
+ ⏳ Phase 5   Tables &amp; signed QR codes
+ ░░ Phase 6   Guest QR landing &amp; menu browsing
+ ░░ Phase 7   Cart, ordering, server-side pricing
+ ░░ Phase 8   Kitchen Display System (real-time)
+ ░░ Phase 9   Waiter console &amp; service requests
+ ░░ Phase 10  Live order tracking &amp; Socket.IO revalidation
+ ░░ Phase 11  Billing, tax &amp; receipts
+ ░░ Phase 12  Inventory &amp; stock alerts
+ ░░ Phase 13  Owner analytics
+ ░░ Phase 14  Security hardening, load &amp; accessibility QA
+ ░░ Phase 15  Production deployment, CI/CD, observability
+```
 # 11 / CONTRIBUTION UPLINK
 
 ### HELP BUILD THE NEXT GENERATION OF RESTAURANT SOFTWARE.
@@ -647,12 +666,6 @@ Ideas, bug reports, improvements, and pull requests are welcome.
 4. Run the relevant tests.
 5. Submit a pull request with a clear description.
 
-~~~bash
-git checkout -b feature/your-feature
-git add .
-git commit -m "feat: describe your change"
-git push origin feature/your-feature
-~~~
 
 Please keep changes consistent with the existing architecture, tenant-isolation rules, and migration-safety requirements.
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmActionDialog } from '../team/ConfirmActionDialog';
 import {
   AlertTriangle,
   Image as ImageIcon,
@@ -74,9 +75,12 @@ export function MenuItemEditorModal({
   onFetchLatestItem,
   onUploadImage,
   onDeleteImage,
+  onDirtyChange,
 }) {
   const activeCategories = categories.filter((c) => !c.isArchived);
-  const isEditing = Boolean(initialItem?.id);
+  const [persistedItem, setPersistedItem] = useState(null);
+  const activeItem = persistedItem || initialItem || null;
+  const isEditing = Boolean(activeItem?.id);
 
   const [draft, setDraft] = useState(() =>
     initialItem ? itemToDraft(initialItem) : emptyDraft(activeCategories[0]?.id || '')
@@ -84,6 +88,8 @@ export function MenuItemEditorModal({
   const [baselineJson, setBaselineJson] = useState('');
   const [draftBaseVersion, setDraftBaseVersion] = useState(initialItem?.version ?? 1);
   const [conflictState, setConflictState] = useState(null);
+  const [partialUploadFailed, setPartialUploadFailed] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [imagePreviewUrl, setImagePreviewUrl] = useState(initialItem?.imageUrl || null);
   const [pendingFile, setPendingFile] = useState(null);
   const [pendingFilePreview, setPendingFilePreview] = useState(null);
@@ -92,12 +98,22 @@ export function MenuItemEditorModal({
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const fileInputRef = useRef(null);
+  const editorGenRef = useRef(0);
 
   useEffect(() => {
-    if (!isOpen) return;
+    editorGenRef.current += 1;
+    if (!isOpen) {
+      setPersistedItem(null);
+      setPartialUploadFailed(false);
+      setConfirmDiscardOpen(false);
+      return;
+    }
     const nextDraft = initialItem
       ? itemToDraft(initialItem)
       : emptyDraft(activeCategories[0]?.id || '');
+    setPersistedItem(null);
+    setPartialUploadFailed(false);
+    setConfirmDiscardOpen(false);
     setDraft(nextDraft);
     setBaselineJson(JSON.stringify(nextDraft));
     setDraftBaseVersion(initialItem?.version ?? 1);
@@ -115,14 +131,21 @@ export function MenuItemEditorModal({
     };
   }, [pendingFilePreview]);
 
-  if (!isOpen) return null;
+  const isDirty = Boolean(
+    isOpen && (JSON.stringify(draft) !== baselineJson || Boolean(pendingFile))
+  );
 
-  const isDirty =
-    JSON.stringify(draft) !== baselineJson || Boolean(pendingFile);
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
+
+  if (!isOpen) return null;
 
   const handleRequestClose = () => {
     if (saving || imageBusy) return;
-    if (isDirty && typeof window !== 'undefined' && !window.confirm('Discard unsaved dish changes?')) {
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
       return;
     }
     onClose();
@@ -139,19 +162,28 @@ export function MenuItemEditorModal({
     }
     setError('');
     if (isEditing && onUploadImage) {
+      const gen = editorGenRef.current;
       setImageBusy(true);
       try {
-        const res = await onUploadImage(initialItem.id, file, draftBaseVersion);
+        const res = await onUploadImage(activeItem.id, file, draftBaseVersion);
+        if (gen !== editorGenRef.current) return;
         if (res?.itemVersion) {
           setDraftBaseVersion(res.itemVersion);
         }
         if (res?.media?.signedUrl) {
           setImagePreviewUrl(res.media.signedUrl);
         }
+        if (pendingFilePreview) URL.revokeObjectURL(pendingFilePreview);
+        setPendingFile(null);
+        setPendingFilePreview(null);
+        setPartialUploadFailed(false);
       } catch (err) {
+        if (gen !== editorGenRef.current) return;
         setError(err?.response?.data?.error?.message || err?.message || 'Image upload failed.');
       } finally {
-        setImageBusy(false);
+        if (gen === editorGenRef.current) {
+          setImageBusy(false);
+        }
         e.target.value = '';
       }
     } else {
@@ -162,24 +194,30 @@ export function MenuItemEditorModal({
   };
 
   const handleRemoveImage = async () => {
-    if (!isEditing) {
+    if (!isEditing || partialUploadFailed) {
       if (pendingFilePreview) URL.revokeObjectURL(pendingFilePreview);
       setPendingFile(null);
       setPendingFilePreview(null);
+      setPartialUploadFailed(false);
       return;
     }
+    const gen = editorGenRef.current;
     setImageBusy(true);
     setError('');
     try {
-      const res = await onDeleteImage(initialItem.id, draftBaseVersion);
+      const res = await onDeleteImage(activeItem.id, draftBaseVersion);
+      if (gen !== editorGenRef.current) return;
       if (res?.itemVersion) {
         setDraftBaseVersion(res.itemVersion);
       }
       setImagePreviewUrl(null);
     } catch (err) {
+      if (gen !== editorGenRef.current) return;
       setError(err?.response?.data?.error?.message || err?.message || 'Unable to remove image.');
     } finally {
-      setImageBusy(false);
+      if (gen === editorGenRef.current) {
+        setImageBusy(false);
+      }
     }
   };
 
@@ -217,33 +255,88 @@ export function MenuItemEditorModal({
     })),
   });
 
+  const handleRetryPartialUpload = async () => {
+    if (!activeItem?.id || !pendingFile || !onUploadImage) return;
+    const gen = editorGenRef.current;
+    setImageBusy(true);
+    setError('');
+    try {
+      const res = await onUploadImage(activeItem.id, pendingFile, draftBaseVersion);
+      if (gen !== editorGenRef.current) return;
+      if (pendingFilePreview) URL.revokeObjectURL(pendingFilePreview);
+      setPendingFile(null);
+      setPendingFilePreview(null);
+      setPartialUploadFailed(false);
+      setConflictState(null);
+      onClose({
+        ...activeItem,
+        version: res?.itemVersion ?? draftBaseVersion,
+        imageUrl: res?.media?.signedUrl ?? activeItem.imageUrl ?? null,
+      });
+    } catch (err) {
+      if (gen !== editorGenRef.current) return;
+      setError(
+        `Dish "${activeItem.name}" is saved, but photo retry failed: ${
+          err?.response?.data?.error?.message || err?.message || 'Upload failed.'
+        }`
+      );
+    } finally {
+      if (gen === editorGenRef.current) {
+        setImageBusy(false);
+      }
+    }
+  };
+
   const submitWithVersion = async (versionToUse) => {
+    if (partialUploadFailed && activeItem?.id && pendingFile) {
+      await handleRetryPartialUpload();
+      return;
+    }
     const errs = validateMenuItemDraft(draft, currency);
     if (Object.keys(errs).length > 0) {
       setFieldErrors(errs);
       return;
     }
+    const gen = editorGenRef.current;
     setSaving(true);
     setError('');
     setFieldErrors({});
     try {
       const saved = await onSaveItem({
-        itemId: initialItem?.id || null,
+        itemId: activeItem?.id || null,
         payload: buildPayload(versionToUse),
         pendingFile: !isEditing ? pendingFile : null,
       });
+      if (gen !== editorGenRef.current) return;
       setConflictState(null);
+      setPartialUploadFailed(false);
       onClose(saved);
     } catch (err) {
+      if (gen !== editorGenRef.current) return;
+      if (err?.code === 'PARTIAL_IMAGE_UPLOAD_FAILED' && err.createdItem?.id) {
+        const created = err.createdItem;
+        setPersistedItem(created);
+        setDraftBaseVersion(created.version ?? 1);
+        setBaselineJson(JSON.stringify(itemToDraft(created)));
+        setPartialUploadFailed(true);
+        setError(
+          `Dish "${created.name}" was created, but photo upload failed: ${
+            err?.response?.data?.error?.message || err?.message || 'Upload failed.'
+          } Retry photo upload below without duplicating the dish.`
+        );
+        return;
+      }
       const code = err?.response?.data?.error?.code;
       if (isEditing && code === 'MENU_VERSION_CONFLICT' && onFetchLatestItem) {
         try {
-          const latest = await onFetchLatestItem(initialItem.id);
+          const latest = await onFetchLatestItem(activeItem.id);
+          if (gen !== editorGenRef.current) return;
           setConflictState({
             latestItem: latest,
             latestVersion: latest.version,
           });
         } catch {
+          if (gen !== editorGenRef.current) return;
           setConflictState({ latestItem: null, latestVersion: null, refreshFailed: true });
         }
         setError(
@@ -253,7 +346,9 @@ export function MenuItemEditorModal({
         setError(err?.response?.data?.error?.message || err?.message || 'Unable to save dish.');
       }
     } finally {
-      setSaving(false);
+      if (gen === editorGenRef.current) {
+        setSaving(false);
+      }
     }
   };
 
@@ -296,10 +391,12 @@ export function MenuItemEditorModal({
         <div className="flex items-center justify-between border-b border-stone-200 bg-stone-50/70 px-6 py-4">
           <div>
             <h2 id="item-editor-title" className="text-base font-semibold text-ink">
-              {isEditing ? `Edit Dish · ${initialItem.name}` : 'Create Menu Dish'}
+              {isEditing ? `Edit Dish · ${activeItem.name}` : 'Create Menu Dish'}
             </h2>
             <p className="text-xs text-ink-secondary">
-              Pricing uses restaurant currency ({currency}). Images are optional and validated server-side.
+              {isEditing
+                ? `Pricing uses ${currency}. Photo uploads and removals apply immediately to this dish and update its version.`
+                : `Pricing uses restaurant currency (${currency}). Images are optional and validated server-side.`}
             </p>
           </div>
           <button
@@ -860,12 +957,36 @@ export function MenuItemEditorModal({
                 disabled={saving || imageBusy || Boolean(conflictState)}
                 className="rounded-xl bg-brand px-5 py-2 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
               >
-                {saving ? 'Saving…' : isEditing ? 'Save changes' : 'Create dish'}
+                {saving || imageBusy
+                  ? 'Saving…'
+                  : partialUploadFailed
+                    ? 'Retry photo upload'
+                    : isEditing
+                      ? 'Save changes'
+                      : 'Create dish'}
               </button>
             </div>
           </div>
         </form>
       </div>
+
+      <ConfirmActionDialog
+        open={confirmDiscardOpen}
+        title="Discard unsaved dish changes?"
+        description={
+          isEditing
+            ? 'Closing will discard your unsaved text edits. Any completed photo upload or removal already saved to this dish remains intact.'
+            : 'Closing will discard your unsaved dish draft.'
+        }
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        tone="danger"
+        onCancel={() => setConfirmDiscardOpen(false)}
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          onClose();
+        }}
+      />
     </div>
   );
 }

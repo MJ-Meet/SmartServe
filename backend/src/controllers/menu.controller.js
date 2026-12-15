@@ -155,13 +155,11 @@ export const uploadMenuItemImageHandler = asyncHandler(async (req, res) => {
   if (!req.file || !req.file.buffer) {
     throw new AppError('An image file field named "image" is required', 400, 'INVALID_IMAGE');
   }
-  const expectedItemVersion =
-    req.body?.version !== undefined && req.body?.version !== ''
-      ? parseVersionInt(req.body.version, 'version')
-      : null;
+  const expectedItemVersion = parseVersionInt(req.body?.version, 'version');
 
   const data = await uploadAndAttachMenuItemImage({
     supabase: req.supabase,
+    actorUserId: req.authUser.id,
     restaurantId: req.restaurantId,
     itemId,
     fileBuffer: req.file.buffer,
@@ -174,7 +172,7 @@ export const deleteMenuItemImageHandler = asyncHandler(async (req, res) => {
   const itemId = assertUuid(req.params.itemId, 'itemId');
   const expectedItemVersion = parseVersionInt(req.body?.version ?? req.query?.version, 'version');
   const data = await removeMenuItemImage({
-    supabase: req.supabase,
+    actorUserId: req.authUser.id,
     restaurantId: req.restaurantId,
     itemId,
     expectedItemVersion,

@@ -75,31 +75,35 @@ WHERE t.schemaname = 'public'
     'user_menu_upload_quotas'
   );
 
--- 3. All 13 New Migration 005 Functions + Updated M004 Functions (Exact Signatures & ACLs)
-WITH expected_m005_funcs(sig, exp_secdef, exp_auth_exec) AS (
+-- 3. All Migration 005 Functions + Updated M004 Functions (Exact Signatures, Ownership & ACLs)
+WITH expected_m005_funcs(sig, exp_secdef, exp_auth_exec, exp_srv_exec) AS (
   VALUES
-    ('public.get_currency_decimal_scale(text)', false, false),
-    ('public.assert_valid_menu_price(numeric, text)', false, false),
-    ('public.assert_restaurant_menu_admin(uuid, boolean)', true, false),
-    ('public.get_restaurant_dashboard_summary(uuid)', true, true),
-    ('public.update_restaurant_settings(uuid, integer, text, text, text, text, text, text, text, text, text, text, text, numeric)', true, true),
-    ('public.create_menu_category(uuid, text, text, boolean)', true, true),
-    ('public.update_menu_category(uuid, uuid, integer, text, text, boolean)', true, true),
-    ('public.reorder_menu_categories(uuid, uuid[], jsonb)', true, true),
-    ('public.archive_menu_category(uuid, uuid, integer)', true, true),
-    ('public.restore_menu_category(uuid, uuid, integer)', true, true),
-    ('public.internal_sync_item_variants_and_modifiers(uuid, uuid, text, jsonb, jsonb)', true, false),
-    ('public.create_menu_item(uuid, uuid, text, text, numeric, text, text[], integer, text, text, boolean, jsonb, jsonb)', true, true),
-    ('public.update_menu_item(uuid, uuid, integer, uuid, text, text, numeric, text, text[], integer, text, text, boolean, jsonb, jsonb)', true, true),
-    ('public.set_menu_item_availability(uuid, uuid, integer, text)', true, true),
-    ('public.archive_menu_item(uuid, uuid, integer)', true, true),
-    ('public.restore_menu_item(uuid, uuid, integer)', true, true),
-    ('public.bulk_update_menu_items(uuid, uuid[], text, uuid)', true, true),
-    ('public.reserve_menu_item_media_upload(uuid, uuid, integer, integer, integer)', true, true),
-    ('public.commit_menu_item_media_attachment(uuid, uuid, uuid, integer)', true, true),
-    ('public.detach_menu_item_media(uuid, uuid, integer)', true, true),
-    ('public.mark_menu_item_media_cleanup_state(uuid, uuid, text, text)', true, true),
-    ('public.can_access_menu_storage_object(text, text, text)', true, true)
+    ('public.get_currency_decimal_scale(text)', false, false, false),
+    ('public.assert_valid_menu_price(numeric, text)', false, false, false),
+    ('public.assert_restaurant_menu_admin(uuid, boolean)', true, false, false),
+    ('public.is_eligible_menu_admin(uuid)', true, true, true),
+    ('public.internal_assert_menu_admin_actor(uuid, uuid, boolean)', true, false, false),
+    ('public.internal_recompute_menu_storage_quotas(uuid)', true, false, false),
+    ('public.get_restaurant_dashboard_summary(uuid)', true, true, true),
+    ('public.get_restaurant_menu_summary(uuid)', true, true, true),
+    ('public.update_restaurant_settings(uuid, integer, text, text, text, text, text, text, text, text, text, text, text, numeric)', true, true, true),
+    ('public.create_menu_category(uuid, text, text, boolean)', true, true, true),
+    ('public.update_menu_category(uuid, uuid, integer, text, text, boolean)', true, true, true),
+    ('public.reorder_menu_categories(uuid, uuid[], jsonb)', true, true, true),
+    ('public.archive_menu_category(uuid, uuid, integer)', true, true, true),
+    ('public.restore_menu_category(uuid, uuid, integer)', true, true, true),
+    ('public.internal_sync_item_variants_and_modifiers(uuid, uuid, text, jsonb, jsonb)', true, false, false),
+    ('public.create_menu_item(uuid, uuid, text, text, numeric, text, text[], integer, text, text, boolean, jsonb, jsonb)', true, true, true),
+    ('public.update_menu_item(uuid, uuid, integer, uuid, text, text, numeric, text, text[], integer, text, text, boolean, jsonb, jsonb)', true, true, true),
+    ('public.set_menu_item_availability(uuid, uuid, integer, text)', true, true, true),
+    ('public.archive_menu_item(uuid, uuid, integer)', true, true, true),
+    ('public.restore_menu_item(uuid, uuid, integer)', true, true, true),
+    ('public.bulk_update_menu_items(uuid, uuid[], text, uuid)', true, true, true),
+    ('public.reserve_menu_item_media_upload(uuid, uuid, uuid, integer, integer, integer, text)', true, false, true),
+    ('public.commit_menu_item_media_attachment(uuid, uuid, uuid, uuid, integer)', true, false, true),
+    ('public.detach_menu_item_media(uuid, uuid, uuid, integer)', true, false, true),
+    ('public.mark_menu_item_media_cleanup_state(uuid, uuid, text, text)', true, false, true),
+    ('public.can_access_menu_storage_object(text, text, text)', true, true, true)
 )
 SELECT
   'fn_' || split_part(split_part(e.sig, '.', 2), '(', 1) AS check_name,
@@ -115,12 +119,24 @@ SELECT
       )
       AND has_function_privilege('anon', p.oid, 'EXECUTE') = false
       AND has_function_privilege('authenticated', p.oid, 'EXECUTE') = e.exp_auth_exec
+      AND has_function_privilege('service_role', p.oid, 'EXECUTE') = e.exp_srv_exec
     THEN 'PASS'
     ELSE 'FAIL'
   END AS audit_status
 FROM expected_m005_funcs e
 LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
 ORDER BY e.sig;
+
+-- 3B. Zero Legacy / Unexpected Overloads for Media & Settings RPCs
+SELECT
+  'zero_legacy_media_overloads' AS check_name,
+  CASE
+    WHEN to_regprocedure('public.reserve_menu_item_media_upload(uuid, uuid, integer, integer, integer)') IS NULL
+      AND to_regprocedure('public.commit_menu_item_media_attachment(uuid, uuid, uuid, integer)') IS NULL
+      AND to_regprocedure('public.detach_menu_item_media(uuid, uuid, integer)') IS NULL
+    THEN 'PASS'
+    ELSE 'FAIL'
+  END AS audit_status;
 
 -- 4. Zero Direct Write Privileges on Menu Tables for PUBLIC, anon, authenticated
 SELECT
@@ -151,7 +167,7 @@ WHERE table_schema = 'public'
   )
   AND grantee IN ('PUBLIC', 'anon', 'authenticated');
 
--- 6. Private Storage Bucket 'menu-images' & 3 Storage RLS Policies
+-- 6. Private Storage Bucket 'menu-images' & Hardened Storage RLS Policies (Fail if missing)
 SELECT
   'storage_bucket_menu_images_private' AS check_name,
   CASE
@@ -162,17 +178,70 @@ SELECT
     THEN 'PASS'
     ELSE 'FAIL'
   END AS audit_status
-FROM storage.buckets b
-WHERE b.id = 'menu-images';
+FROM (SELECT 'menu-images'::text AS expected_id) req
+LEFT JOIN storage.buckets b ON b.id = req.expected_id;
 
 SELECT
-  'storage_policies_menu_images_count_3' AS check_name,
-  CASE WHEN count(*) = 3 THEN 'PASS' ELSE 'FAIL' END AS audit_status,
-  count(*) AS policy_count
+  'storage_policies_menu_images_select_only' AS check_name,
+  CASE
+    WHEN count(*) FILTER (WHERE policyname = 'menu_images_select_admin' AND cmd = 'SELECT') = 1
+      AND count(*) FILTER (WHERE policyname IN ('menu_images_insert_admin', 'menu_images_update_admin', 'menu_images_delete_admin')) = 0
+      AND count(*) FILTER (WHERE (qual LIKE '%menu-images%' OR with_check LIKE '%menu-images%') AND policyname <> 'menu_images_select_admin') = 0
+    THEN 'PASS'
+    ELSE 'FAIL'
+  END AS audit_status
 FROM pg_policies
 WHERE schemaname = 'storage'
-  AND tablename = 'objects'
-  AND policyname IN ('menu_images_select_admin', 'menu_images_insert_admin', 'menu_images_delete_admin');
+  AND tablename = 'objects';
+
+-- 6B. Menu RLS Policies Use is_eligible_menu_admin
+SELECT
+  'menu_rls_policies_count_6' AS check_name,
+  CASE
+    WHEN count(*) = 6
+      AND count(*) FILTER (WHERE qual LIKE '%is_eligible_menu_admin%') = 6
+    THEN 'PASS'
+    ELSE 'FAIL'
+  END AS audit_status
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename IN (
+    'menu_categories', 'menu_items', 'menu_item_variants',
+    'menu_modifier_groups', 'menu_modifier_options', 'menu_item_media'
+  )
+  AND cmd = 'SELECT';
+
+-- 6C. Schema Columns & Storage Policy Defaults
+SELECT
+  'schema_currency_lock_and_sha256_columns' AS check_name,
+  CASE
+    WHEN EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'restaurants' AND column_name = 'menu_currency_lock_version'
+    )
+    AND EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'menu_item_media' AND column_name = 'content_sha256'
+    )
+    THEN 'PASS'
+    ELSE 'FAIL'
+  END AS audit_status;
+
+SELECT
+  'storage_policy_defaults_present' AS check_name,
+  CASE
+    WHEN s.max_image_bytes = 5242880
+      AND s.max_active_images_per_restaurant = 250
+      AND s.max_total_storage_bytes_per_restaurant = 104857600
+      AND s.max_pending_reservations_per_restaurant = 20
+      AND s.max_uploads_per_user_window = 30
+      AND s.upload_window_seconds = 3600
+      AND s.reservation_ttl_seconds = 900
+    THEN 'PASS'
+    ELSE 'FAIL'
+  END AS audit_status
+FROM (SELECT true AS s_key) req
+LEFT JOIN public.menu_storage_policy_settings s ON s.singleton = req.s_key;
 
 -- 7. Composite Cross-Tenant Foreign Keys & Audit Constraint
 SELECT

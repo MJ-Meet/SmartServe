@@ -170,7 +170,7 @@ All Migration 001 functions are explicitly owned by `postgres`, use `SET search_
 
 | Migration | Target Phase | Planned Tables &amp; Composite Keys |
 | :---: | :---: | --- |
-| `005` | **Phase 4** *(Pending Hosted)* | `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, `menu_item_media`, `menu_storage_policy_settings`, `restaurant_menu_storage_quotas`, `user_menu_upload_quotas` + private Storage bucket `menu-images` + currency lock + `digital_menu` dashboard readiness |
+| `005` | **Phase 4 / 4.1** *(Pending Hosted)* | `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, `menu_item_media` (`content_sha256`), `menu_storage_policy_settings`, `restaurant_menu_storage_quotas`, `user_menu_upload_quotas` (fixed-window), `restaurants.menu_currency_lock_version`, `get_restaurant_menu_summary(uuid)`, `is_eligible_menu_admin(uuid)`, `service_role`-gated media publication RPCs, private `5 MB` `image/webp` Storage bucket `menu-images` + `digital_menu` dashboard readiness |
 | `006` | **Phase 5–6** | `public.tables`, `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `orders`, `order_items`, `order_status_history`, `service_requests` |
 | `007` | **Phase 11–12** | `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) |
 

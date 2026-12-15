@@ -166,6 +166,60 @@ BEGIN
   END;
   RESET ROLE;
 
+  -- 10. Direct authenticated clients are denied EXECUTE on service_role-only media RPCs
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  BEGIN
+    PERFORM public.reserve_menu_item_media_upload(v_rest_a, v_item_a, v_owner_a, 1024, 100, 100, repeat('a', 64));
+    RAISE EXCEPTION 'Authenticated reserve_menu_item_media_upload must be denied';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM public.commit_menu_item_media_attachment(v_rest_a, v_item_a, gen_random_uuid(), v_owner_a, 1);
+    RAISE EXCEPTION 'Authenticated commit_menu_item_media_attachment must be denied';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM public.detach_menu_item_media(v_rest_a, v_item_a, v_owner_a, 1);
+    RAISE EXCEPTION 'Authenticated detach_menu_item_media must be denied';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM public.mark_menu_item_media_cleanup_state(v_rest_a, gen_random_uuid(), 'deleted', NULL);
+    RAISE EXCEPTION 'Authenticated mark_menu_item_media_cleanup_state must be denied';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  -- 11. Exact PostgreSQL aggregate menu summary & Storage select restriction on unattached media
+  IF (public.get_restaurant_menu_summary(v_rest_a) -> 'summary' ->> 'activeItemsCount')::integer <> 1 THEN
+    RAISE EXCEPTION 'Expected activeItemsCount = 1 in get_restaurant_menu_summary';
+  END IF;
+  RESET ROLE;
+
+  -- Verify can_access_menu_storage_object blocks non-attached states even for owner
+  DECLARE
+    v_test_media uuid;
+    v_test_path text;
+  BEGIN
+    v_test_media := (
+      public.reserve_menu_item_media_upload(v_rest_a, v_item_a, v_owner_a, 1024, 100, 100, repeat('b', 64))
+    ) ->> 'mediaId';
+    v_test_path := v_rest_a::text || '/' || v_item_a::text || '/' || v_test_media::text || '.webp';
+    SET LOCAL ROLE authenticated;
+    PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+    IF public.can_access_menu_storage_object('menu-images', v_test_path, 'select') THEN
+      RAISE EXCEPTION 'Reserved unattached object must not be selectable by authenticated';
+    END IF;
+    IF public.can_access_menu_storage_object('menu-images', v_test_path, 'insert') THEN
+      RAISE EXCEPTION 'Insert mode must return false for authenticated';
+    END IF;
+    RESET ROLE;
+  END;
+
   RAISE NOTICE 'ALL M005 SECURITY SQL ASSERTIONS PASSED';
 END;
 $$;
