@@ -43,15 +43,30 @@ flowchart TB
 <td width="50%" valign="top">
 
 ### 🗄️ Database &amp; API Controls
-- **Zero Secret Keys:** Express allocates per-request `createUserScopedClient(token)` clients with `SUPABASE_PUBLISHABLE_KEY` (`persistSession: false`), evaluating RLS as `auth.uid()`.
-- **Direct-Write Closure (M003 + M004):** Direct `authenticated` `INSERT`/`UPDATE`/`DELETE` on `restaurant_members` and `restaurants` are revoked; all mutations flow through hardened `SECURITY DEFINER` RPCs.
-- **8 Fail-Closed Internal Tables:** Quota, ledger, idempotency, invitation, and audit tables grant **zero** privileges to `PUBLIC`, `anon`, or `authenticated`.
-- **Authoritative Account Eligibility:** Staff and settings RPCs enforce `assert_eligible_auth_account` (`auth.users` exists, not deleted, not banned, email confirmed) **before and after acquiring locks**.
+- **User-Scoped Default Execution:** Standard REST routes allocate per-request `createUserScopedClient(token)` clients with `SUPABASE_PUBLISHABLE_KEY` (`persistSession: false`), evaluating PostgreSQL RLS as `auth.uid()`.
+- **Isolated `SUPABASE_SECRET_KEY` Media Publisher:** `SUPABASE_SECRET_KEY` (`createMediaPublisherClient()`) is strictly isolated to `backend/src/config/env.js`, `backend/src/config/supabase.js`, and `backend/src/services/menuMedia.service.js` for verified `menu-images` uploads, read-back checks, attachments/detachments, and cleanup — never bundled in `frontend/`, never read from request inputs, never logged, and never used for standard CRUD or signed-URL generation.
+- **Direct-Write Closure (M003–M005):** Direct `authenticated` `INSERT`/`UPDATE`/`DELETE` on `restaurant_members`, `restaurants`, and `menu_*` are revoked; all mutations flow through hardened `SECURITY DEFINER` RPCs.
+- **11 Fail-Closed Internal Tables:** Onboarding, invitation, audit, and media quota/policy tables grant **zero** privileges to `PUBLIC`, `anon`, or `authenticated`.
+- **Authoritative Account Eligibility:** Staff, settings, and menu RPCs enforce `assert_eligible_auth_account` (`auth.users` exists, not deleted, not banned, email confirmed) **before and after acquiring locks**.
 - **Privacy-Minimized Feeds:** Coworker lists and recent activity entries expose only display names, roles, and action codes — never emails, plaintext tokens, or hashes.
 
 </td>
 </tr>
 </table>
+
+---
+
+## ✦ `SUPABASE_SECRET_KEY` Scope, Blast Radius &amp; Safeguards
+
+`SUPABASE_SECRET_KEY` is a **project-wide Supabase `service_role` credential** that bypasses PostgreSQL Row Level Security and Supabase Storage policies across all tenants, tables, and buckets if compromised or invoked outside authorized workflows.
+
+- **Blast Radius:** Any misuse or exposure grants unrestricted read/write access across every restaurant and bucket in the Supabase project (`auth.users` admin actions, all `public` tables, and `storage.objects`).
+- **Backend &amp; Database Safeguards:**
+  1. **Zero Frontend / Ordinary Route Exposure:** Absent from `frontend/` (`VITE_*`), never accepted from HTTP headers/params/body, never serialized in logs or API responses, and never used for standard user CRUD or `300s` signed-URL generation (`req.supabase` issues user-scoped signed URLs under `menu_images_select_admin`).
+  2. **Three-File Isolation:** Referenced only in `backend/src/config/env.js`, `backend/src/config/supabase.js` (`createMediaPublisherClient()`), and `backend/src/services/menuMedia.service.js` (`uploadAndAttachMenuItemImage`, `removeMenuItemImage`), verified by offline static hygiene tests (`menuMediaSecurity.test.js`).
+  3. **Layered Pre-Execution Authorization:** Every HTTP entrypoint to `menuMedia.service.js` runs behind `requireAuth` (JWT verified via `supabasePublic.auth.getUser`) → `requireActiveProfile` → `requireRestaurantRole(['owner', 'manager'])`. Actor identity (`req.authUser.id`) and tenant (`req.restaurantId`) derive exclusively from verified server context.
+  4. **SQL-Side Actor &amp; Digest Enforcement:** The 4 `service_role`-only media lifecycle RPCs (`reserve_menu_item_media_upload`, `commit_menu_item_media_attachment`, `detach_menu_item_media`, `mark_menu_item_media_cleanup_state`) are revoked from `PUBLIC`, `anon`, and `authenticated` and call `internal_assert_menu_admin_actor` (`restaurants FOR UPDATE`, `auth.users`, `profiles`, `restaurant_members`, and `menu_items` ownership) before mutating state.
+  5. **Stored Media SHA-256 Read-Back Verification:** After `sharp` re-encoding (`≤ 5 MB`, `≤ 1200×900` WebP, EXIF/GPS stripped) and Storage upload, `menuMedia.service.js` downloads the stored object back from `menu-images`, verifies exact byte length + SHA-256 equality against `optimized.sha256`, rolls back cleanly on any mismatch/error (`STORAGE_INTEGRITY_MISMATCH` / `STORAGE_VERIFICATION_FAILED`), and passes `p_verified_sha256` to `commit_menu_item_media_attachment` to match the reserved `content_sha256`.
 
 ---
 
@@ -132,7 +147,7 @@ flowchart LR
 
 **Commercial Launch Gate Checklist:**
 - Hosted Migrations `001`–`004`: ✅ **Deployed &amp; audited (`87/87 PASS, 0 FAIL`)** on `amwjxkvvnraoynzkyfta` (PostgreSQL `17.12`).
-- Migration `005` (`20261215100000_menu_management_and_storage.sql`): ⏳ **Verified locally (`57/57 PASS, 0 FAIL` + `8/8` `M005-C1..C8` concurrency, isolated `SUPABASE_SECRET_KEY` media publisher, direct `storage.objects` client `INSERT`/`DELETE` removed, `attached`-only `300s` signed URLs, `5 MB` / `1200×900` `sharp` WebP re-encoding, `menu_currency_lock_version` `REPEATABLE READ` guard)**; pending hosted deployment approval.
+- Migration `005` (`20261215100000_menu_management_and_storage.sql`): ⏳ **Verified locally (`88/88` cumulative audit checks across all `55` M001–M005 functions, zero unexpected public/exposed-schema functions, negative audit regression suite, `8/8` `M005-C1..C8` concurrency, isolated `SUPABASE_SECRET_KEY` media publisher with negative authorization tests, direct `storage.objects` client `INSERT`/`DELETE` removed, `attached`-only `300s` signed URLs, `5 MB` / `1200×900` `sharp` WebP re-encoding + stored-object SHA-256 read-back verification, and `menu_currency_lock_version` `REPEATABLE READ` guard)**; pending hosted deployment approval.
 - Custom SMTP provider &amp; production Auth Site URL / redirect allow-list / enumeration review: ⏳ Pending pre-launch.
 - Legal Terms of Service &amp; Privacy Policy replacing provisional placeholder: ⏳ Pending pre-launch.
 - Express-gated Guest QR ordering (`qr_code_token`, `session_token`, canonical `menu_items` pricing, rate limiting): ⏳ Phases 5–7.

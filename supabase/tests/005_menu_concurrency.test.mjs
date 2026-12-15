@@ -386,11 +386,11 @@ test('M005-C8: Concurrent attachment vs attachment on the same expected_item_ver
   const [a1, a2] = await Promise.all([
     runAsServiceRole(
       'READ COMMITTED',
-      `SELECT public.commit_menu_item_media_attachment('${restId}', '${itemId}', '${m1}', '${ownerId}', ${curVer});`
+      `SELECT public.commit_menu_item_media_attachment('${restId}', '${itemId}', '${m1}', '${ownerId}', ${curVer}, '${'c'.repeat(64)}');`
     ),
     runAsServiceRole(
       'READ COMMITTED',
-      `SELECT public.commit_menu_item_media_attachment('${restId}', '${itemId}', '${m2}', '${ownerId}', ${curVer});`
+      `SELECT public.commit_menu_item_media_attachment('${restId}', '${itemId}', '${m2}', '${ownerId}', ${curVer}, '${'d'.repeat(64)}');`
     ),
   ]);
 

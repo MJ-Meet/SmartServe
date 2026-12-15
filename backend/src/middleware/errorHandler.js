@@ -137,6 +137,71 @@ const P0001_HINT_MAP = Object.freeze({
     code: 'STORAGE_OBJECT_STILL_EXISTS',
     message: 'Media cannot be marked deleted while the object still exists in storage.',
   },
+  MENU_ITEM_NOT_FOUND: {
+    statusCode: 404,
+    code: 'MENU_ITEM_NOT_FOUND',
+    message: 'The requested menu item was not found for this restaurant.',
+  },
+  MENU_CATEGORY_NOT_FOUND: {
+    statusCode: 404,
+    code: 'MENU_CATEGORY_NOT_FOUND',
+    message: 'The requested menu category was not found for this restaurant.',
+  },
+  MEDIA_NOT_FOUND: {
+    statusCode: 404,
+    code: 'MEDIA_NOT_FOUND',
+    message: 'The requested menu image record was not found for this restaurant.',
+  },
+  MENU_VERSION_CONFLICT: {
+    statusCode: 409,
+    code: 'MENU_VERSION_CONFLICT',
+    message: 'This menu record was updated by another session. Reload the latest state and try again.',
+  },
+  CATEGORY_CONTAINS_ACTIVE_ITEMS: {
+    statusCode: 409,
+    code: 'CATEGORY_CONTAINS_ACTIVE_ITEMS',
+    message: 'Archive or move active dishes in this category before archiving the category.',
+  },
+  CURRENCY_CHANGE_RESTRICTED: {
+    statusCode: 409,
+    code: 'CURRENCY_CHANGE_RESTRICTED',
+    message: 'Restaurant currency cannot be changed after menu items have been created.',
+  },
+  MENU_CATEGORY_ARCHIVED: {
+    statusCode: 409,
+    code: 'MENU_CATEGORY_ARCHIVED',
+    message: 'This menu category is archived. Restore it before modifying or adding dishes.',
+  },
+  MENU_CATEGORY_NOT_ARCHIVED: {
+    statusCode: 409,
+    code: 'MENU_CATEGORY_NOT_ARCHIVED',
+    message: 'This menu category is already active.',
+  },
+  MENU_ITEM_ARCHIVED: {
+    statusCode: 409,
+    code: 'MENU_ITEM_ARCHIVED',
+    message: 'This menu item is archived. Restore it before editing or attaching images.',
+  },
+  MENU_ITEM_NOT_ARCHIVED: {
+    statusCode: 409,
+    code: 'MENU_ITEM_NOT_ARCHIVED',
+    message: 'This menu item is already active.',
+  },
+  MEDIA_STILL_ATTACHED: {
+    statusCode: 409,
+    code: 'MEDIA_STILL_ATTACHED',
+    message: 'Actively attached menu media cannot be marked cleaned up.',
+  },
+  UPLOAD_RESERVATION_EXPIRED: {
+    statusCode: 409,
+    code: 'UPLOAD_RESERVATION_EXPIRED',
+    message: 'This image upload reservation expired. Please try uploading the image again.',
+  },
+  STORAGE_QUOTA_EXCEEDED: {
+    statusCode: 429,
+    code: 'STORAGE_QUOTA_EXCEEDED',
+    message: 'Menu image upload or storage quota exceeded. Try again later or remove unused images.',
+  },
 });
 
 const FORBIDDEN_HINT_MAP = Object.freeze({

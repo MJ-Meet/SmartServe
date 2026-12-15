@@ -30,7 +30,7 @@ flowchart LR
     A -. "auth.uid()" .-> P
 ```
 
-> **Zero Secret-Key Bypass:** Express forwards each caller's verified JWT inside a stateless per-request Supabase client. Every tenant table query and `SECURITY DEFINER` RPC runs inside PostgreSQL as `auth.uid()`.
+> **RLS-First Request Isolation:** Standard REST routes forward each caller's verified JWT inside a stateless per-request Supabase client (`createUserScopedClient`). Every normal tenant table query and user RPC runs inside PostgreSQL as `auth.uid()`, while the project-wide `SUPABASE_SECRET_KEY` (`createMediaPublisherClient()`) is isolated strictly inside `menuMedia.service.js` for verified Storage publication and cleanup after RBAC and `sharp` sanitization.
 
 ---
 
@@ -131,7 +131,7 @@ flowchart LR
 
 <br/>
 
-1. **Menu Management &amp; Private Storage (Phase 4 / 4.1 — Hardened on `feat/phase4-menu-management`):** `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, and `menu_item_media` (with `content_sha256` + `expected_item_version`) using composite `(restaurant_id, ...)` foreign keys, `multer` + `sharp` server-side WebP sanitization (`5 MB` max, `1200×900` max), private Supabase Storage bucket `menu-images` (`<restaurant_id>/<item_id>/<media_id>.webp`), isolated `SUPABASE_SECRET_KEY` media publication + `service_role`-gated lifecycle RPCs, `300s` signed URLs via user-scoped `req.supabase`, and `menu_currency_lock_version` `REPEATABLE READ` currency-change lock once dishes exist (`57/57` audit, `M005-C1..C8`).
+1. **Menu Management &amp; Private Storage (Phase 4 / 4.1 / 4.2 — Hardened on `feat/phase4-menu-management`):** `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, and `menu_item_media` (`content_sha256` + `expected_item_version`) using composite `(restaurant_id, ...)` foreign keys, `multer` + `sharp` server-side WebP sanitization (`5 MB` max, `1200×900` max), private Supabase Storage bucket `menu-images` (`<restaurant_id>/<item_id>/<media_id>.webp`), isolated `SUPABASE_SECRET_KEY` media publication with stored-object SHA-256 read-back verification + `service_role`-gated lifecycle RPCs (`p_verified_sha256`), `300s` signed URLs via user-scoped `req.supabase`, and `menu_currency_lock_version` `REPEATABLE READ` currency-change lock once dishes exist (`88` cumulative audit checks across all `55` functions, negative audit regression suite, `M005-C1..C8`).
 2. **Tables &amp; Signed QR (Phase 5+):** Composite-FK `tables` and signed QR tokens.
 2. **Express-Gated Guest QR Ordering (Phases 6–7):** Server-side `qr_code_token`, `session_token`, canonical pricing from `menu_items`, and per-IP/session rate limiting — zero anonymous DB writes.
 3. **Socket.IO Continuous Revalidation (Mandatory Before Phases 8–10):** Post-handshake eviction/reconciliation on JWT expiration, logout, membership revocation, profile deactivation, role changes, and workspace switches (see [`docs/security.md`](security.md)).

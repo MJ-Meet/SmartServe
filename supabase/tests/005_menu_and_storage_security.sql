@@ -176,7 +176,7 @@ BEGIN
     NULL;
   END;
   BEGIN
-    PERFORM public.commit_menu_item_media_attachment(v_rest_a, v_item_a, gen_random_uuid(), v_owner_a, 1);
+    PERFORM public.commit_menu_item_media_attachment(v_rest_a, v_item_a, gen_random_uuid(), v_owner_a, 1, repeat('a', 64));
     RAISE EXCEPTION 'Authenticated commit_menu_item_media_attachment must be denied';
   EXCEPTION WHEN insufficient_privilege THEN
     NULL;
@@ -218,6 +218,20 @@ BEGIN
       RAISE EXCEPTION 'Insert mode must return false for authenticated';
     END IF;
     RESET ROLE;
+
+    -- 12. Verify commit_menu_item_media_attachment rejects mismatched p_verified_sha256
+    INSERT INTO storage.objects (bucket_id, name, metadata)
+    VALUES ('menu-images', v_test_path, '{"size":1024,"mimetype":"image/webp"}'::jsonb);
+
+    BEGIN
+      PERFORM public.commit_menu_item_media_attachment(v_rest_a, v_item_a, v_test_media, v_owner_a, 2, repeat('9', 64));
+      RAISE EXCEPTION 'Mismatched verified sha256 must fail commit_menu_item_media_attachment';
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS v_err_hint = PG_EXCEPTION_HINT;
+      IF v_err_hint <> 'STORAGE_OBJECT_MISMATCH' THEN
+        RAISE EXCEPTION 'Unexpected sha256 mismatch hint: %', v_err_hint;
+      END IF;
+    END;
   END;
 
   RAISE NOTICE 'ALL M005 SECURITY SQL ASSERTIONS PASSED';
