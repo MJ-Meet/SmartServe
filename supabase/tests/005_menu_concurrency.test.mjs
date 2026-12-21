@@ -404,3 +404,90 @@ test('M005-C8: Concurrent attachment vs attachment on the same expected_item_ver
     SELECT public.internal_recompute_menu_storage_quotas('${restId}');
   `);
 });
+
+test('M005-C9: Concurrent restore_menu_item vs archive_menu_category serializes cleanly without active items in archived categories, and concurrent availability toggles audit exact winner only', async () => {
+  const cRes = await runAsAuth(
+    ownerId,
+    'READ COMMITTED',
+    `SELECT public.create_menu_category('${restId}', 'Restore Race Cat', NULL, true) ->> 'id';`
+  );
+  assert.equal(cRes.ok, true, cRes.message);
+  const raceCatId = extractUuid(cRes.out);
+
+  const iRes = await runAsAuth(
+    ownerId,
+    'READ COMMITTED',
+    `SELECT public.create_menu_item('${restId}', '${raceCatId}', 'Restore Race Dish', NULL, 210, 'veg', ARRAY['dairy']::text[], NULL, NULL, 'available', true) ->> 'id';`
+  );
+  assert.equal(iRes.ok, true, iRes.message);
+  const raceItemId = extractUuid(iRes.out);
+
+  const archRes = await runAsAuth(
+    ownerId,
+    'READ COMMITTED',
+    `SELECT public.archive_menu_item('${restId}', '${raceItemId}', 1);`
+  );
+  assert.equal(archRes.ok, true, archRes.message);
+
+  // Race restoring the archived item (version 2) against archiving its empty parent category (version 1)
+  const [rRestore, rArchCat] = await Promise.all([
+    runAsAuth(
+      ownerId,
+      'READ COMMITTED',
+      `SELECT public.restore_menu_item('${restId}', '${raceItemId}', 2);`
+    ),
+    runAsAuth(
+      ownerId,
+      'READ COMMITTED',
+      `SELECT public.archive_menu_category('${restId}', '${raceCatId}', 1);`
+    ),
+  ]);
+
+  assert.equal(
+    Number(rRestore.ok) + Number(rArchCat.ok),
+    1,
+    'Exactly one of restore_menu_item or archive_menu_category must win under restaurant lock'
+  );
+
+  const orphanActive = await runPsql(`
+    SELECT count(*)
+    FROM public.menu_items mi
+    JOIN public.menu_categories mc ON mc.restaurant_id = mi.restaurant_id AND mc.id = mi.category_id
+    WHERE mi.id = '${raceItemId}' AND mi.is_archived = false AND mc.is_archived = true;
+  `);
+  assert.equal(Number(orphanActive), 0, 'Active item must never reside inside an archived category');
+
+  // Ensure dish is active & visible, then race two availability toggles (available -> unavailable) on same version
+  if (rArchCat.ok) {
+    await runAsAuth(ownerId, 'READ COMMITTED', `SELECT public.restore_menu_category('${restId}', '${raceCatId}', 2);`);
+    await runAsAuth(ownerId, 'READ COMMITTED', `SELECT public.restore_menu_item('${restId}', '${raceItemId}', 2);`);
+  }
+
+  const stateSnap = await runPsql(
+    `SELECT is_archived || ':' || is_visible || ':' || version FROM public.menu_items WHERE id = '${raceItemId}';`
+  );
+  assert.equal(stateSnap, 'false:true:3', `Restored dish must recover is_visible=true at v3, got ${stateSnap}`);
+
+  const [t1, t2] = await Promise.all([
+    runAsAuth(
+      ownerId,
+      'READ COMMITTED',
+      `SELECT public.set_menu_item_availability('${restId}', '${raceItemId}', 3, 'unavailable');`
+    ),
+    runAsAuth(
+      ownerId,
+      'READ COMMITTED',
+      `SELECT public.set_menu_item_availability('${restId}', '${raceItemId}', 3, 'unavailable');`
+    ),
+  ]);
+
+  assert.equal(Number(t1.ok) + Number(t2.ok), 1, 'Exactly one concurrent v3 availability toggle must commit');
+  const auditRows = await runPsql(`
+    SELECT count(*) || ':' || COALESCE(max(previous_availability_status || '->' || new_availability_status), '')
+    FROM public.restaurant_staff_audit_logs
+    WHERE restaurant_id = '${restId}'
+      AND target_menu_item_id = '${raceItemId}'
+      AND action = 'menu_item_availability_changed';
+  `);
+  assert.equal(auditRows, '1:available->unavailable', `Expected exactly 1 availability audit log, got ${auditRows}`);
+});

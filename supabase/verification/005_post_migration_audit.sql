@@ -380,6 +380,26 @@ SELECT
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'menu_item_media' AND column_name = 'content_sha256'
     )
+    AND EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'menu_categories' AND column_name = 'pre_archive_is_visible'
+    )
+    AND EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'menu_items' AND column_name = 'pre_archive_is_visible'
+    )
+    AND EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'restaurant_staff_audit_logs' AND column_name = 'target_menu_item_id'
+    )
+    AND EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'restaurant_staff_audit_logs' AND column_name = 'previous_availability_status'
+    )
+    AND EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'restaurant_staff_audit_logs' AND column_name = 'new_availability_status'
+    )
     THEN 'PASS'
     ELSE 'FAIL'
   END AS audit_status;
@@ -400,10 +420,10 @@ SELECT
 FROM (SELECT true AS s_key) req
 LEFT JOIN public.menu_storage_policy_settings s ON s.singleton = req.s_key;
 
--- 7. Composite Cross-Tenant Foreign Keys & Audit Constraint
+-- 7. Composite Cross-Tenant Foreign Keys, Allergen Allow-List & Audit Constraints
 SELECT
   'composite_fks_present' AS check_name,
-  CASE WHEN count(*) = 5 THEN 'PASS' ELSE 'FAIL' END AS audit_status,
+  CASE WHEN count(*) = 7 THEN 'PASS' ELSE 'FAIL' END AS audit_status,
   count(*) AS fk_count
 FROM pg_constraint c
 JOIN pg_namespace n ON n.oid = c.connamespace
@@ -411,20 +431,47 @@ WHERE n.nspname = 'public'
   AND c.contype = 'f'
   AND c.conname IN (
     'fk_menu_items_restaurant_category',
+    'fk_menu_items_primary_media',
     'fk_menu_variants_restaurant_item',
     'fk_menu_mod_groups_restaurant_item',
     'fk_menu_mod_options_restaurant_group',
-    'fk_menu_media_restaurant_item'
+    'fk_menu_media_restaurant_item',
+    'fk_staff_audit_logs_restaurant_menu_item'
   );
+
+SELECT
+  'menu_items_canonical_allergens_constraint' AS check_name,
+  CASE
+    WHEN EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conrelid = 'public.menu_items'::regclass
+        AND conname = 'chk_menu_items_allergens_canonical'
+        AND pg_get_constraintdef(oid) LIKE '%shellfish%'
+        AND pg_get_constraintdef(oid) LIKE '%celery%'
+    )
+    THEN 'PASS'
+    ELSE 'FAIL'
+  END AS audit_status;
 
 SELECT
   'audit_log_menu_actions_constraint' AS check_name,
   CASE
-    WHEN pg_get_constraintdef(oid) LIKE '%menu_item_created%'
-      AND pg_get_constraintdef(oid) LIKE '%menu_item_media_attached%'
+    WHEN EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conrelid = 'public.restaurant_staff_audit_logs'::regclass
+        AND conname = 'restaurant_staff_audit_logs_action_check'
+        AND pg_get_constraintdef(oid) LIKE '%menu_item_created%'
+        AND pg_get_constraintdef(oid) LIKE '%menu_item_availability_changed%'
+        AND pg_get_constraintdef(oid) LIKE '%menu_item_media_attached%'
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conrelid = 'public.restaurant_staff_audit_logs'::regclass
+        AND conname = 'chk_staff_audit_availability_fields'
+    )
     THEN 'PASS'
     ELSE 'FAIL'
-  END AS audit_status
-FROM pg_constraint
-WHERE conrelid = 'public.restaurant_staff_audit_logs'::regclass
-  AND conname = 'restaurant_staff_audit_logs_action_check';
+  END AS audit_status;
