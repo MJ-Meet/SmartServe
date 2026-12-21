@@ -167,8 +167,8 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
       {
         group: 'Kitchen Operations',
         items: [
-          { id: 'kitchen', label: 'Kitchen Display', icon: 'ChefHat', available: false, phase: 'Phase 4' },
-          { id: 'orders', label: 'Live Orders', icon: 'ClipboardList', available: false, phase: 'Phase 4' },
+          { id: 'kitchen', label: 'Kitchen Display', to: `${base}/kitchen`, icon: 'ChefHat', available: true },
+          { id: 'orders', label: 'Live Orders', to: `${base}/orders`, icon: 'ClipboardList', available: true },
         ],
       },
     ];
@@ -185,9 +185,9 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
       {
         group: 'Floor Service',
         items: [
-          { id: 'waiter', label: 'Service Requests', icon: 'BellRing', available: false, phase: 'Phase 4' },
-          { id: 'tables', label: 'Tables & QR Codes', icon: 'QrCode', available: false, phase: 'Phase 3' },
-          { id: 'orders', label: 'Table Orders', icon: 'ClipboardList', available: false, phase: 'Phase 4' },
+          { id: 'waiter', label: 'Service Requests', to: `${base}/waiter`, icon: 'BellRing', available: true },
+          { id: 'tables', label: 'Tables & QR Codes', to: `${base}/tables`, icon: 'QrCode', available: true },
+          { id: 'orders', label: 'Table Orders', to: `${base}/orders`, icon: 'ClipboardList', available: true },
         ],
       },
     ];
@@ -206,10 +206,10 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
       group: 'Restaurant Operations',
       items: [
         { id: 'menu', label: 'Menu Management', to: `${base}/menu`, icon: 'UtensilsCrossed', available: true },
-        { id: 'tables', label: 'Tables & QR', icon: 'QrCode', available: false, phase: 'Phase 5' },
-        { id: 'orders', label: 'Orders', icon: 'ClipboardList', available: false, phase: 'Phase 6' },
-        { id: 'kitchen', label: 'Kitchen', icon: 'ChefHat', available: false, phase: 'Phase 7' },
-        { id: 'waiter', label: 'Waiter Operations', icon: 'BellRing', available: false, phase: 'Phase 7' },
+        { id: 'tables', label: 'Tables & QR', to: `${base}/tables`, icon: 'QrCode', available: true },
+        { id: 'orders', label: 'Orders', to: `${base}/orders`, icon: 'ClipboardList', available: true },
+        { id: 'kitchen', label: 'Kitchen', to: `${base}/kitchen`, icon: 'ChefHat', available: true },
+        { id: 'waiter', label: 'Waiter Operations', to: `${base}/waiter`, icon: 'BellRing', available: true },
       ],
     },
     {

@@ -146,6 +146,29 @@ export const createSignedMenuImageUrl = async (supabase, objectPath) => {
 };
 
 /**
+ * Generates short-lived (300s) signed URLs for verified guest QR menu responses.
+ * Strictly requires a non-empty restaurantId and refuses any path outside
+ * `<restaurantId>/...`. Called ONLY after Express validates the guest QR/session
+ * token and PostgreSQL returns active, visible, attached dish image paths.
+ */
+export const createGuestMenuImageUrls = async (objectPaths, { restaurantId } = {}) => {
+  if (typeof restaurantId !== 'string' || !restaurantId.trim()) {
+    return new Map();
+  }
+  if (!Array.isArray(objectPaths) || objectPaths.length === 0) {
+    return new Map();
+  }
+  try {
+    const publisher = createMediaPublisherClient();
+    return await createSignedMenuImageUrls(publisher, objectPaths, {
+      restaurantId: restaurantId.trim(),
+    });
+  } catch {
+    return new Map();
+  }
+};
+
+/**
  * Generates short-lived (300s) private signed URLs in batches via Supabase Storage's
  * `createSignedUrls(paths, expiresIn)` API using the caller's user-scoped client.
  *

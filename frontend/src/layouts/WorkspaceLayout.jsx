@@ -225,6 +225,12 @@ export function WorkspaceLayout() {
 
   const currentSectionLabel = useMemo(() => {
     const path = location.pathname || '';
+    if (path.endsWith('/menu/preview')) return 'Menu Preview';
+    if (path.endsWith('/menu')) return 'Menu Management';
+    if (path.endsWith('/tables')) return 'Tables & QR';
+    if (path.endsWith('/orders')) return 'Orders & KDS';
+    if (path.endsWith('/kitchen')) return 'Kitchen Display';
+    if (path.endsWith('/waiter')) return 'Waiter Operations';
     if (path.endsWith('/team')) return 'Team & Staff';
     if (path.endsWith('/settings')) return 'Settings';
     if (activeRole === 'kitchen') return 'Kitchen Overview';

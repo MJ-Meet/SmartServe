@@ -66,6 +66,23 @@ export function MenuCategoryModal({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || confirmDiscardOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (busy) return;
+        if (isDirty) {
+          setConfirmDiscardOpen(true);
+        } else {
+          onClose();
+        }
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, confirmDiscardOpen, busy, isDirty, onClose]);
+
   if (!isOpen) return null;
 
   const handleRequestClose = () => {

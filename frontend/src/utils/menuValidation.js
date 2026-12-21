@@ -87,9 +87,17 @@ export const validateMenuItemDraft = (draft, currency = 'INR') => {
     }
   }
 
+  const itemNotes = String(draft?.itemNotes ?? '').trim();
+  if (itemNotes.length > 250) {
+    errors.itemNotes = 'Chef / kitchen note cannot exceed 250 characters.';
+  }
+
   const variants = Array.isArray(draft?.variants) ? draft.variants : [];
+  if (variants.length > 25) {
+    errors.variants = 'A dish cannot have more than 25 variants.';
+  }
   const seenVariantLabels = new Set();
-  for (let i = 0; i < variants.length; i += 1) {
+  for (let i = 0; !errors.variants && i < variants.length; i += 1) {
     const v = variants[i];
     const lbl = String(v?.label ?? '').trim();
     const vp = Number(v?.price);
@@ -109,8 +117,11 @@ export const validateMenuItemDraft = (draft, currency = 'INR') => {
   }
 
   const groups = Array.isArray(draft?.modifierGroups) ? draft.modifierGroups : [];
+  if (groups.length > 20) {
+    errors.modifierGroups = 'A dish cannot have more than 20 add-on groups.';
+  }
   const seenGroupNames = new Set();
-  for (let i = 0; i < groups.length; i += 1) {
+  for (let i = 0; !errors.modifierGroups && i < groups.length; i += 1) {
     const g = groups[i];
     const gName = String(g?.name ?? '').trim();
     if (!gName || gName.length > 80) {
@@ -140,6 +151,10 @@ export const validateMenuItemDraft = (draft, currency = 'INR') => {
     const opts = Array.isArray(g?.options) ? g.options : [];
     if (opts.length === 0) {
       errors.modifierGroups = `Add-on group "${gName}" must have at least 1 option.`;
+      break;
+    }
+    if (opts.length > 30) {
+      errors.modifierGroups = `Add-on group "${gName}" cannot have more than 30 options.`;
       break;
     }
     const availOpts = opts.filter((o) => o?.isAvailable !== false).length;

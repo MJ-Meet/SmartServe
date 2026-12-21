@@ -890,12 +890,22 @@ export function MenuManagementPage() {
                   {items.map((item) => (
                     <div key={item.id} className="rounded-2xl border border-stone-200 bg-white p-4">
                       <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {!item.isArchived && (
+                            <input
+                              type="checkbox"
+                              checked={selectedIds.includes(item.id)}
+                              onChange={() => toggleSelect(item.id)}
+                              aria-label={`Select ${item.name}`}
+                              className="rounded border-stone-300 text-brand shrink-0"
+                            />
+                          )}
                           {item.imageUrl ? (
                             <img
                               src={item.imageUrl}
                               alt={item.name}
                               loading="lazy"
+                              onError={handleSignedImageError}
                               width={56}
                               height={42}
                               className="h-11 w-14 shrink-0 rounded-lg border border-stone-200 object-cover"
@@ -906,20 +916,39 @@ export function MenuManagementPage() {
                             </div>
                           )}
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-ink">{item.name}</p>
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-sm font-semibold text-ink">{item.name}</p>
+                              {!item.isVisible && !item.isArchived && (
+                                <span className="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                                  Hidden
+                                </span>
+                              )}
+                            </div>
                             <p className="text-xs text-ink-muted">
                               {categoryNameById.get(item.categoryId)} · {formatMenuMoney(item.basePrice, currency)}
                             </p>
                           </div>
                         </div>
                         {!item.isArchived && (
-                          <button
-                            type="button"
-                            onClick={() => setEditorState({ open: true, item })}
-                            className="rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-ink"
-                          >
-                            Edit
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditorState({ open: true, item })}
+                              className="rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-ink"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmState({ open: true, type: 'archive_item', payload: item })
+                              }
+                              aria-label={`Archive ${item.name}`}
+                              className="rounded-lg border border-stone-200 p-1.5 text-ink-secondary hover:bg-red-50 hover:text-red-700"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         )}
                       </div>
                       <div className="mt-3 flex items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
@@ -942,10 +971,20 @@ export function MenuManagementPage() {
                         ) : (
                           <button
                             type="button"
-                            onClick={() => service.restoreItem(item.id, item.version).then(refreshAll)}
-                            className="text-xs font-semibold text-brand"
+                            onClick={async () => {
+                              try {
+                                await service.restoreItem(item.id, item.version);
+                                setActionNotice(`Restored "${item.name}".`);
+                                await refreshAll();
+                              } catch (err) {
+                                setActionError(
+                                  err?.response?.data?.error?.message || 'Restore failed.'
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-brand"
                           >
-                            Restore
+                            <RotateCcw className="h-3.5 w-3.5" /> Restore
                           </button>
                         )}
                       </div>

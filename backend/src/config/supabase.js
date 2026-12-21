@@ -82,6 +82,27 @@ export const createMediaPublisherClient = () => {
 };
 
 /**
+ * Narrowly scoped server guest-gateway client for unauthenticated QR dining
+ * endpoints after Express rate limiting and opaque token validation.
+ * Used exclusively to invoke the service_role-only public.guest_* RPCs.
+ * Never use this client for authenticated staff routes (use req.supabase).
+ */
+export const createGuestGatewayClient = () => {
+  const secretKey = process.env.SUPABASE_SECRET_KEY?.trim() || env.supabaseSecretKey;
+  if (!normalizedSupabaseUrl || !secretKey) {
+    throw new AppError(
+      'Guest QR gateway is not configured on the server',
+      503,
+      'GUEST_GATEWAY_NOT_CONFIGURED'
+    );
+  }
+
+  return createClient(normalizedSupabaseUrl, secretKey, {
+    auth: STATELESS_BACKEND_AUTH_OPTIONS,
+  });
+};
+
+/**
  * Checks Supabase API availability using ONLY the publishable key against the
  * public Auth health endpoint. Explicitly separates API reachability from
  * PostgreSQL schema readiness (schemaReady remains null because unprivileged

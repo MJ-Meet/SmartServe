@@ -67,6 +67,18 @@ const MenuManagementPage = lazy(() =>
 const MenuPreviewPage = lazy(() =>
   import('./pages/MenuPreviewPage').then((m) => ({ default: m.MenuPreviewPage }))
 );
+const TablesQrPage = lazy(() =>
+  import('./pages/TablesQrPage').then((m) => ({ default: m.TablesQrPage }))
+);
+const KitchenDisplayPage = lazy(() =>
+  import('./pages/KitchenDisplayPage').then((m) => ({ default: m.KitchenDisplayPage }))
+);
+const WaiterRequestsPage = lazy(() =>
+  import('./pages/WaiterRequestsPage').then((m) => ({ default: m.WaiterRequestsPage }))
+);
+const GuestQrPage = lazy(() =>
+  import('./pages/GuestQrPage').then((m) => ({ default: m.GuestQrPage }))
+);
 
 function AuthWithTenantCleanup({ children }) {
   const { clearWorkspace } = useAppContext();
@@ -127,6 +139,9 @@ const router = createBrowserRouter(
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
 
+      {/* Public Guest QR Table Ordering & Service Requests */}
+      <Route path="/q/:qrToken" element={<GuestQrPage />} />
+
       {/* Protected Workspace Shell routes */}
       <Route element={<ProtectedRoute />}>
         <Route path="/app/:restaurantId" element={<WorkspaceLayout />}>
@@ -135,6 +150,10 @@ const router = createBrowserRouter(
           <Route path="team" element={<TeamPage />} />
           <Route path="menu" element={<MenuManagementPage />} />
           <Route path="menu/preview" element={<MenuPreviewPage />} />
+          <Route path="tables" element={<TablesQrPage />} />
+          <Route path="orders" element={<KitchenDisplayPage />} />
+          <Route path="kitchen" element={<KitchenDisplayPage />} />
+          <Route path="waiter" element={<WaiterRequestsPage />} />
           <Route path="settings" element={<RestaurantSettingsPage />} />
         </Route>
       </Route>
