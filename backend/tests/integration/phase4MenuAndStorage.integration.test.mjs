@@ -477,4 +477,94 @@ test('P4-E2E: Menu CRUD, Variants, Modifiers, Real Storage Upload/Replace/ACL, R
     `SELECT active_image_count || '|' || total_storage_bytes FROM public.restaurant_menu_storage_quotas WHERE restaurant_id = '${restAId}';`
   );
   assert.equal(quotaAfterDelete, '0|0', 'Deleting primary image must release Storage object and quota cleanly');
+
+  // 11. Stage 2 MED-01 & MED-02 Live Storage Integration:
+  //     (a) Batched signed URLs across multiple dishes on /items and /preview
+  //     (b) Abandoned expired reservation cleanup deletes orphan Storage object, preserves attached media, and reclaims quota
+  const secondItemRes = await fetch(`${baseUrl}/api/restaurants/menu/items`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerA.token}`, 'X-Restaurant-Id': restAId },
+    body: JSON.stringify({
+      categoryId: cat2.id,
+      name: 'Wood-Fired Flatbread',
+      basePrice: 310,
+      dietaryType: 'veg',
+      allergens: ['gluten'],
+    }),
+  });
+  assert.equal(secondItemRes.status, 201);
+  const secondItem = (await secondItemRes.json()).data.item;
+
+  // Attach verified images to BOTH items
+  for (const [targetItem, ver] of [
+    [createdItem, latestVer + 1],
+    [secondItem, secondItem.version],
+  ]) {
+    const f = new FormData();
+    f.append('image', new Blob([validPng], { type: 'image/png' }), `${targetItem.id}.png`);
+    f.append('version', String(ver));
+    const up = await fetch(`${baseUrl}/api/restaurants/menu/items/${targetItem.id}/image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerA.token}`, 'X-Restaurant-Id': restAId },
+      body: f,
+    });
+    assert.equal(up.status, 201);
+  }
+
+  const listMultiRes = await fetch(`${baseUrl}/api/restaurants/menu/items`, {
+    headers: { Authorization: `Bearer ${ownerA.token}`, 'X-Restaurant-Id': restAId },
+  });
+  assert.equal(listMultiRes.status, 200);
+  const listMultiJson = (await listMultiRes.json()).data;
+  const itemsWithUrls = listMultiJson.items.filter((it) => typeof it.imageUrl === 'string' && it.imageUrl.length > 0);
+  assert.equal(itemsWithUrls.length, 2, 'Batched createSignedUrls must return signed URLs for both dishes');
+  for (const it of itemsWithUrls) {
+    assert.equal(it.imageUrlTtlSeconds, 300);
+    const imgResp = await fetch(it.imageUrl);
+    assert.equal(imgResp.status, 200, 'Batched signed URL must fetch actual WebP image bytes');
+  }
+
+  // Seed an abandoned expired reservation with an orphaned Storage object for Venue A
+  const abandonedReserve = await adminClient.rpc('reserve_menu_item_media_upload', {
+    p_restaurant_id: restAId,
+    p_item_id: createdItem.id,
+    p_actor_user_id: ownerA.userId,
+    p_byte_size: 64,
+    p_width: 100,
+    p_height: 100,
+    p_content_sha256: '7'.repeat(64),
+  });
+  assert.equal(abandonedReserve.error, null);
+  const abandonedMediaId = abandonedReserve.data.mediaId;
+  const abandonedPath = abandonedReserve.data.objectPath;
+  await adminClient.storage
+    .from('menu-images')
+    .upload(abandonedPath, Buffer.alloc(64, 2), { contentType: 'image/webp' });
+  await runLocalPsql(
+    `UPDATE public.menu_item_media SET expires_at = now() - interval '20 minutes' WHERE id = '${abandonedMediaId}';`
+  );
+
+  const { cleanupAbandonedRestaurantMedia } = await import('../../src/services/menuMedia.service.js');
+  const cleanupSummary = await cleanupAbandonedRestaurantMedia({
+    restaurantId: restAId,
+    mediaPublisherClient: adminClient,
+  });
+  assert.equal(cleanupSummary.deletedCount, 1, 'Expired abandoned reservation must be cleaned up');
+  assert.equal(cleanupSummary.failedCount, 0);
+
+  const abandonedStatus = await runLocalPsql(
+    `SELECT status FROM public.menu_item_media WHERE id = '${abandonedMediaId}';`
+  );
+  assert.equal(abandonedStatus, 'deleted');
+
+  const attachedCountAfterCleanup = await runLocalPsql(
+    `SELECT active_image_count FROM public.restaurant_menu_storage_quotas WHERE restaurant_id = '${restAId}';`
+  );
+  assert.equal(attachedCountAfterCleanup, '2', 'Attached dish images must remain completely untouched by abandoned cleanup');
+
+  const idempotentSummary = await cleanupAbandonedRestaurantMedia({
+    restaurantId: restAId,
+    mediaPublisherClient: adminClient,
+  });
+  assert.equal(idempotentSummary.scannedCount, 0, 'Second cleanup run must be idempotent with 0 remaining candidates');
 });

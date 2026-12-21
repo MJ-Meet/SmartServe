@@ -262,6 +262,125 @@ const FORBIDDEN_HINT_MAP = Object.freeze({
   },
 });
 
+const VALIDATION_22023_HINT_MAP = Object.freeze({
+  INVALID_REQUEST_ID: {
+    statusCode: 400,
+    code: 'INVALID_REQUEST_ID',
+    message: 'A valid UUID request identifier is required',
+  },
+  INVALID_RECIPIENT_EMAIL: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'A valid recipient email address is required',
+  },
+  UNSUPPORTED_CURRENCY: {
+    statusCode: 400,
+    code: 'UNSUPPORTED_CURRENCY',
+    message: 'The selected currency code is not supported.',
+  },
+  INVALID_TIMEZONE: {
+    statusCode: 400,
+    code: 'INVALID_TIMEZONE',
+    message: 'Please provide a valid IANA timezone identifier.',
+  },
+  INVALID_TAX_RATE: {
+    statusCode: 400,
+    code: 'INVALID_TAX_RATE',
+    message: 'Tax rate must be between 0 and 100.',
+  },
+  INVALID_ALLERGEN: {
+    statusCode: 400,
+    code: 'INVALID_ALLERGEN',
+    message: 'One or more allergen values are unsupported or duplicated.',
+  },
+  IMAGE_TOO_LARGE: {
+    statusCode: 413,
+    code: 'IMAGE_TOO_LARGE',
+    message: 'Image file size exceeds the 5 MB maximum limit.',
+  },
+  INVALID_CURRENCY_PRECISION: {
+    statusCode: 400,
+    code: 'INVALID_CURRENCY_PRECISION',
+    message: 'Price decimal precision is not permitted for this restaurant currency.',
+  },
+  INVALID_MENU_PRICE: {
+    statusCode: 400,
+    code: 'INVALID_MENU_PRICE',
+    message: 'Menu item price must be a valid non-negative monetary amount.',
+  },
+  INVALID_CATEGORY_NAME: {
+    statusCode: 400,
+    code: 'INVALID_CATEGORY_NAME',
+    message: 'Category name must be between 1 and 80 characters.',
+  },
+  INVALID_CATEGORY_ORDER: {
+    statusCode: 400,
+    code: 'INVALID_CATEGORY_ORDER',
+    message: 'Submitted category order payload is invalid or incomplete.',
+  },
+  INVALID_VARIANT_CONFIGURATION: {
+    statusCode: 400,
+    code: 'INVALID_VARIANT_CONFIGURATION',
+    message: 'One or more menu item variants are invalid.',
+  },
+  INVALID_MODIFIER_CONFIGURATION: {
+    statusCode: 400,
+    code: 'INVALID_MODIFIER_CONFIGURATION',
+    message: 'One or more menu modifier groups or options are invalid.',
+  },
+  INVALID_IMAGE_DIMENSIONS: {
+    statusCode: 400,
+    code: 'INVALID_IMAGE_DIMENSIONS',
+    message: 'Image dimensions are invalid or exceed allowed limits.',
+  },
+  INVALID_IMAGE: {
+    statusCode: 400,
+    code: 'INVALID_IMAGE',
+    message: 'Image payload or content checksum is invalid.',
+  },
+  INVALID_VERSION: {
+    statusCode: 400,
+    code: 'INVALID_VERSION',
+    message: 'A valid positive version integer is required.',
+  },
+  INVALID_SETTINGS_VERSION: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_RESTAURANT_NAME: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_DESCRIPTION: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_CONTACT_EMAIL: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_CONTACT_PHONE: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_ADDRESS: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+});
+
+const sanitizeLogText = (raw) =>
+  String(raw ?? '')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,2}\b/g, '[REDACTED_JWT]')
+    .replace(/\bsb_secret_[A-Za-z0-9_-]+\b/g, '[REDACTED_SECRET]');
+
 const parseRetryAfterSeconds = (rawDetail) => {
   if (typeof rawDetail !== 'string') return null;
   const match = rawDetail.match(/retry_after_seconds=(\d+)/i);
@@ -331,59 +450,21 @@ const mapPostgresError = (err) => {
       };
     case '23502':
     case '23514':
-    case '22023':
-      if (hint === 'INVALID_REQUEST_ID') {
+    case '22023': {
+      const validationMapped = VALIDATION_22023_HINT_MAP[hint];
+      if (validationMapped) {
         return {
-          statusCode: 400,
-          code: 'INVALID_REQUEST_ID',
-          message: 'A valid UUID request identifier is required',
+          statusCode: validationMapped.statusCode,
+          code: validationMapped.code,
+          message: validationMapped.message,
           details: null,
         };
       }
-      if (hint === 'INVALID_RECIPIENT_EMAIL') {
+      if (err.constraint === 'chk_menu_items_allergens_canonical') {
         return {
           statusCode: 400,
-          code: 'VALIDATION_ERROR',
-          message: 'A valid recipient email address is required',
-          details: null,
-        };
-      }
-      if (hint === 'UNSUPPORTED_CURRENCY') {
-        return {
-          statusCode: 400,
-          code: 'UNSUPPORTED_CURRENCY',
-          message: 'The selected currency code is not supported.',
-          details: null,
-        };
-      }
-      if (hint === 'INVALID_TIMEZONE') {
-        return {
-          statusCode: 400,
-          code: 'INVALID_TIMEZONE',
-          message: 'Please provide a valid IANA timezone identifier.',
-          details: null,
-        };
-      }
-      if (hint === 'INVALID_TAX_RATE') {
-        return {
-          statusCode: 400,
-          code: 'INVALID_TAX_RATE',
-          message: 'Tax rate must be between 0 and 100.',
-          details: null,
-        };
-      }
-      if (
-        hint === 'INVALID_SETTINGS_VERSION' ||
-        hint === 'INVALID_RESTAURANT_NAME' ||
-        hint === 'INVALID_DESCRIPTION' ||
-        hint === 'INVALID_CONTACT_EMAIL' ||
-        hint === 'INVALID_CONTACT_PHONE' ||
-        hint === 'INVALID_ADDRESS'
-      ) {
-        return {
-          statusCode: 400,
-          code: 'VALIDATION_ERROR',
-          message: 'One or more restaurant settings fields failed validation.',
+          code: 'INVALID_ALLERGEN',
+          message: 'One or more allergen values are unsupported or duplicated.',
           details: null,
         };
       }
@@ -393,6 +474,7 @@ const mapPostgresError = (err) => {
         message: 'Request data failed database validation constraints',
         details: null,
       };
+    }
     case '22P02':
       return {
         statusCode: 400,
@@ -430,6 +512,17 @@ const mapPostgresError = (err) => {
         statusCode: 404,
         code: 'RESOURCE_NOT_FOUND',
         message: 'The requested resource was not found',
+        details: null,
+      };
+    case 'PGRST202':
+    case 'PGRST205':
+    case '42P01':
+    case '42883':
+      return {
+        statusCode: 503,
+        code: 'DATABASE_MIGRATION_REQUIRED',
+        message:
+          'This feature requires a pending database migration that has not been applied to the active Supabase project yet.',
         details: null,
       };
     case 'P0001': {
@@ -529,7 +622,11 @@ export const errorHandler = (err, req, res, _next) => {
   const normalized = normalizeError(err);
 
   if (normalized.statusCode >= 500) {
-    console.error(`[ERROR] ${req.method} ${req.originalUrl}:`, err?.message || err);
+    const safeCode = typeof err?.code === 'string' ? ` [${err.code}]` : '';
+    console.error(
+      `[ERROR] ${req.method} ${req.originalUrl}${safeCode}:`,
+      sanitizeLogText(err?.message || 'Unexpected error')
+    );
   }
 
   if (

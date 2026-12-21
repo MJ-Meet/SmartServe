@@ -12,7 +12,7 @@ import {
   validateMenuListQuery,
 } from '../validators/menu.validator.js';
 import {
-  createSignedMenuImageUrl,
+  createSignedMenuImageUrls,
   SIGNED_URL_TTL_SECONDS,
 } from './menuMedia.service.js';
 
@@ -172,13 +172,16 @@ const hydrateItemsWithRelations = async (supabase, restaurantId, itemRows) => {
     groupsByItem.set(g.item_id, list);
   }
 
-  const signedUrlByMediaId = new Map();
-  await Promise.all(
-    (mediaRes.data || []).map(async (m) => {
-      const url = await createSignedMenuImageUrl(supabase, m.object_path);
-      if (url) signedUrlByMediaId.set(m.id, url);
-    })
+  const signedUrlByPath = await createSignedMenuImageUrls(
+    supabase,
+    (mediaRes.data || []).map((m) => m.object_path),
+    { restaurantId }
   );
+  const signedUrlByMediaId = new Map();
+  for (const m of mediaRes.data || []) {
+    const url = signedUrlByPath.get(m.object_path);
+    if (url) signedUrlByMediaId.set(m.id, url);
+  }
 
   return itemRows.map((row) =>
     mapItemBase(

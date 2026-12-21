@@ -10,6 +10,11 @@ export const MAX_DECODED_PIXELS = 16_000_000;
 export const OUTPUT_MAX_WIDTH = 1200;
 export const OUTPUT_MAX_HEIGHT = 900;
 export const SIGNED_URL_TTL_SECONDS = 300; // 5 minutes
+export const SIGNED_URL_BATCH_CHUNK_SIZE = 100;
+export const ABANDONED_MEDIA_CLEANUP_BATCH_LIMIT = 25;
+export const OPPORTUNISTIC_CLEANUP_THROTTLE_MS = 15 * 60 * 1000; // 15 minutes
+
+const lastOpportunisticCleanupByRestaurant = new Map();
 
 const ALLOWED_SIGNATURES = [
   {
@@ -126,22 +131,240 @@ export const validateAndOptimizeMenuImage = async (buffer) => {
 
 export const createSignedMenuImageUrl = async (supabase, objectPath) => {
   if (!objectPath) return null;
-  const { data, error } = await supabase.storage
-    .from(MENU_IMAGES_BUCKET)
-    .createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
+  try {
+    const { data, error } = await supabase.storage
+      .from(MENU_IMAGES_BUCKET)
+      .createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
 
-  if (error || !data?.signedUrl) {
+    if (error || !data?.signedUrl) {
+      return null;
+    }
+    return data.signedUrl;
+  } catch {
     return null;
   }
-  return data.signedUrl;
+};
+
+/**
+ * Generates short-lived (300s) private signed URLs in batches via Supabase Storage's
+ * `createSignedUrls(paths, expiresIn)` API using the caller's user-scoped client.
+ *
+ * Guarantees:
+ *  - Filters paths to `<restaurantId>/...` when restaurantId is provided (zero cross-tenant signing).
+ *  - Deduplicates paths and chunks large menus cleanly (default 100 paths per batch).
+ *  - Handles empty lists, missing objects, partial errors, and Storage outages safely without throwing.
+ */
+export const createSignedMenuImageUrls = async (
+  supabase,
+  objectPaths,
+  { restaurantId = null, chunkSize = SIGNED_URL_BATCH_CHUNK_SIZE } = {}
+) => {
+  const signedMap = new Map();
+  if (!supabase?.storage || !Array.isArray(objectPaths) || objectPaths.length === 0) {
+    return signedMap;
+  }
+
+  const requiredPrefix =
+    typeof restaurantId === 'string' && restaurantId.trim().length > 0
+      ? `${restaurantId.trim()}/`
+      : null;
+
+  const uniquePaths = [];
+  const seen = new Set();
+  for (const rawPath of objectPaths) {
+    if (typeof rawPath !== 'string') continue;
+    const trimmed = rawPath.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    if (requiredPrefix && !trimmed.startsWith(requiredPrefix)) continue;
+    seen.add(trimmed);
+    uniquePaths.push(trimmed);
+  }
+
+  if (uniquePaths.length === 0) {
+    return signedMap;
+  }
+
+  const safeChunkSize =
+    Number.isInteger(chunkSize) && chunkSize >= 1 ? Math.min(chunkSize, 500) : SIGNED_URL_BATCH_CHUNK_SIZE;
+  const bucket = supabase.storage.from(MENU_IMAGES_BUCKET);
+
+  for (let i = 0; i < uniquePaths.length; i += safeChunkSize) {
+    const chunk = uniquePaths.slice(i, i + safeChunkSize);
+    try {
+      if (typeof bucket.createSignedUrls === 'function') {
+        const { data, error } = await bucket.createSignedUrls(chunk, SIGNED_URL_TTL_SECONDS);
+        if (error || !Array.isArray(data)) {
+          continue;
+        }
+        for (const entry of data) {
+          if (
+            entry &&
+            typeof entry.path === 'string' &&
+            typeof entry.signedUrl === 'string' &&
+            entry.signedUrl.length > 0 &&
+            !entry.error
+          ) {
+            signedMap.set(entry.path, entry.signedUrl);
+          }
+        }
+      } else {
+        // Fallback for minimal mock storage clients that only implement createSignedUrl
+        await Promise.all(
+          chunk.map(async (objectPath) => {
+            const url = await createSignedMenuImageUrl(supabase, objectPath);
+            if (url) signedMap.set(objectPath, url);
+          })
+        );
+      }
+    } catch {
+      // Preserve partial batch results; failed chunks resolve to null URLs safely
+    }
+  }
+
+  return signedMap;
 };
 
 const safeMarkCleanupState = async (supabase, params) => {
   try {
-    await supabase.rpc('mark_menu_item_media_cleanup_state', params);
+    const { error } = await supabase.rpc('mark_menu_item_media_cleanup_state', params);
+    return !error;
   } catch {
-    // Best-effort cleanup status update
+    return false;
   }
+};
+
+/**
+ * Safely and idempotently cleans up abandoned media reservations and failed/pending
+ * deletions for a single restaurant using the isolated server-side publisher client.
+ *
+ * Strict safety invariants:
+ *  - Scoped strictly to `restaurantId` (both in SQL predicate and `<restaurantId>/` path check).
+ *  - NEVER deletes `'attached'`, `'uploaded'`, or unexpired active `'reserved'` rows.
+ *  - Only marks `'deleted'` after Storage removal succeeds and `mark_menu_item_media_cleanup_state`
+ *    confirms physical absence in `storage.objects` and recomputes storage quotas.
+ *  - Transient Storage failures keep rows in `'failed'` state for safe future retries.
+ */
+export const cleanupAbandonedRestaurantMedia = async ({
+  restaurantId,
+  maxBatch = ABANDONED_MEDIA_CLEANUP_BATCH_LIMIT,
+  mediaPublisherClient = null,
+  nowIso = null,
+} = {}) => {
+  if (typeof restaurantId !== 'string' || restaurantId.trim().length === 0) {
+    throw new AppError('A valid restaurantId is required for abandoned media cleanup.', 400, 'VALIDATION_ERROR');
+  }
+
+  const cleanRestId = restaurantId.trim();
+  const safeLimit = Number.isInteger(maxBatch) && maxBatch >= 1 ? Math.min(maxBatch, 100) : ABANDONED_MEDIA_CLEANUP_BATCH_LIMIT;
+  const cutoffIso = nowIso || new Date().toISOString();
+  const cutoffMs = Date.parse(cutoffIso);
+  const publisher = mediaPublisherClient || createMediaPublisherClient();
+
+  const { data: candidates, error: queryErr } = await publisher
+    .from('menu_item_media')
+    .select('id, restaurant_id, object_path, status, expires_at')
+    .eq('restaurant_id', cleanRestId)
+    .or(`status.in.(expired,deletion_pending,failed),and(status.eq.reserved,expires_at.lte.${cutoffIso})`)
+    .order('updated_at', { ascending: true })
+    .limit(safeLimit);
+
+  if (queryErr) {
+    throw queryErr;
+  }
+
+  const rows = Array.isArray(candidates) ? candidates : [];
+  const summary = {
+    scannedCount: rows.length,
+    deletedCount: 0,
+    failedCount: 0,
+    skippedCount: 0,
+  };
+
+  for (const row of rows) {
+    const isTerminalEligibleStatus =
+      row?.status === 'expired' || row?.status === 'deletion_pending' || row?.status === 'failed';
+    const isExpiredReservation =
+      row?.status === 'reserved' &&
+      row?.expires_at &&
+      Number.isFinite(Date.parse(row.expires_at)) &&
+      Date.parse(row.expires_at) <= cutoffMs;
+
+    if (
+      !row?.id ||
+      row.restaurant_id !== cleanRestId ||
+      typeof row.object_path !== 'string' ||
+      !row.object_path.startsWith(`${cleanRestId}/`) ||
+      (!isTerminalEligibleStatus && !isExpiredReservation)
+    ) {
+      summary.skippedCount += 1;
+      continue;
+    }
+
+    let removeErr = null;
+    try {
+      const removeRes = await publisher.storage.from(MENU_IMAGES_BUCKET).remove([row.object_path]);
+      removeErr = removeRes?.error || null;
+    } catch (err) {
+      removeErr = err;
+    }
+
+    if (removeErr) {
+      await safeMarkCleanupState(publisher, {
+        p_restaurant_id: cleanRestId,
+        p_media_id: row.id,
+        p_new_status: 'failed',
+        p_failure_reason: removeErr?.message || 'Abandoned media storage removal failed',
+      });
+      summary.failedCount += 1;
+      continue;
+    }
+
+    const markedDeleted = await safeMarkCleanupState(publisher, {
+      p_restaurant_id: cleanRestId,
+      p_media_id: row.id,
+      p_new_status: 'deleted',
+      p_failure_reason: null,
+    });
+
+    if (markedDeleted) {
+      summary.deletedCount += 1;
+    } else {
+      summary.failedCount += 1;
+    }
+  }
+
+  return summary;
+};
+
+/**
+ * Throttled, non-blocking per-restaurant abandoned media cleanup triggered after
+ * authorized Owner/Manager media mutations (zero external scheduler or paid service).
+ */
+export const triggerOpportunisticAbandonedMediaCleanup = ({
+  restaurantId,
+  throttleMs = OPPORTUNISTIC_CLEANUP_THROTTLE_MS,
+  nowMs = Date.now(),
+} = {}) => {
+  if (typeof restaurantId !== 'string' || restaurantId.trim().length === 0) return false;
+  const cleanRestId = restaurantId.trim();
+  const lastRun = lastOpportunisticCleanupByRestaurant.get(cleanRestId) || 0;
+  if (nowMs - lastRun < throttleMs) {
+    return false;
+  }
+
+  if (lastOpportunisticCleanupByRestaurant.size > 1000) {
+    lastOpportunisticCleanupByRestaurant.clear();
+  }
+  lastOpportunisticCleanupByRestaurant.set(cleanRestId, nowMs);
+
+  void cleanupAbandonedRestaurantMedia({
+    restaurantId: cleanRestId,
+    maxBatch: 10,
+  }).catch(() => {
+    // Non-blocking best-effort maintenance sweep
+  });
+
+  return true;
 };
 
 export const uploadAndAttachMenuItemImage = async ({
@@ -310,6 +533,11 @@ export const uploadAndAttachMenuItemImage = async ({
   // Sign URL using caller's user-scoped client under Storage RLS (status = 'attached' only)
   const signedUrl = await createSignedMenuImageUrl(supabase, objectPath);
 
+  // Run throttled non-blocking abandoned media cleanup for this restaurant on real server runs
+  if (!mediaPublisherClient) {
+    triggerOpportunisticAbandonedMediaCleanup({ restaurantId });
+  }
+
   return {
     itemId: attachment.itemId,
     itemVersion: attachment.itemVersion,
@@ -355,6 +583,10 @@ export const removeMenuItemImage = async ({
       p_new_status: removeErr ? 'failed' : 'deleted',
       p_failure_reason: removeErr ? removeErr.message || 'Image removal from storage failed' : null,
     });
+  }
+
+  if (!mediaPublisherClient) {
+    triggerOpportunisticAbandonedMediaCleanup({ restaurantId });
   }
 
   return {
