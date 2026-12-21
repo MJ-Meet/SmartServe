@@ -182,6 +182,26 @@ const P0001_HINT_MAP = Object.freeze({
     code: 'MENU_ITEM_ARCHIVED',
     message: 'This menu item is archived. Restore it before editing or attaching images.',
   },
+  INVALID_ORDER_TRANSITION: {
+    statusCode: 409,
+    code: 'INVALID_ORDER_TRANSITION',
+    message: 'This order cannot transition to the requested status.',
+  },
+  INVALID_SERVICE_REQUEST_TRANSITION: {
+    statusCode: 409,
+    code: 'INVALID_SERVICE_REQUEST_TRANSITION',
+    message: 'This service request cannot transition to the requested status.',
+  },
+  SERVICE_REQUEST_COOLDOWN: {
+    statusCode: 429,
+    code: 'SERVICE_REQUEST_COOLDOWN',
+    message: 'A similar request was just sent. Our team has been notified.',
+  },
+  SERVICE_REQUEST_LIMIT_EXCEEDED: {
+    statusCode: 429,
+    code: 'SERVICE_REQUEST_LIMIT_EXCEEDED',
+    message: 'You have reached the maximum number of open service requests for this table session.',
+  },
   MENU_ITEM_NOT_ARCHIVED: {
     statusCode: 409,
     code: 'MENU_ITEM_NOT_ARCHIVED',
@@ -260,7 +280,246 @@ const FORBIDDEN_HINT_MAP = Object.freeze({
     code: 'SELF_MODIFICATION_FORBIDDEN',
     message: 'You cannot modify or revoke your own membership through staff administration.',
   },
+  INVALID_QR_TOKEN: {
+    statusCode: 404,
+    code: 'INVALID_QR_TOKEN',
+    message: 'This table QR code is invalid or no longer recognized.',
+  },
+  INVALID_GUEST_SESSION: {
+    statusCode: 401,
+    code: 'INVALID_GUEST_SESSION',
+    message: 'Your table dining session is invalid. Please scan the table QR code again.',
+  },
+  SESSION_EXPIRED: {
+    statusCode: 401,
+    code: 'SESSION_EXPIRED',
+    message: 'Your table dining session has expired. Please scan the table QR code again.',
+  },
+  TABLE_INACTIVE: {
+    statusCode: 403,
+    code: 'TABLE_INACTIVE',
+    message: 'This table is currently inactive or its QR code has been rotated.',
+  },
+  INSUFFICIENT_ROLE: {
+    statusCode: 403,
+    code: 'INSUFFICIENT_ROLE',
+    message: 'Your restaurant role does not have permission for this action.',
+  },
 });
+
+const VALIDATION_22023_HINT_MAP = Object.freeze({
+  INVALID_REQUEST_ID: {
+    statusCode: 400,
+    code: 'INVALID_REQUEST_ID',
+    message: 'A valid UUID request identifier is required',
+  },
+  INVALID_RECIPIENT_EMAIL: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'A valid recipient email address is required',
+  },
+  UNSUPPORTED_CURRENCY: {
+    statusCode: 400,
+    code: 'UNSUPPORTED_CURRENCY',
+    message: 'The selected currency code is not supported.',
+  },
+  INVALID_TIMEZONE: {
+    statusCode: 400,
+    code: 'INVALID_TIMEZONE',
+    message: 'Please provide a valid IANA timezone identifier.',
+  },
+  INVALID_TAX_RATE: {
+    statusCode: 400,
+    code: 'INVALID_TAX_RATE',
+    message: 'Tax rate must be between 0 and 100.',
+  },
+  INVALID_ALLERGEN: {
+    statusCode: 400,
+    code: 'INVALID_ALLERGEN',
+    message: 'One or more allergen values are unsupported or duplicated.',
+  },
+  IMAGE_TOO_LARGE: {
+    statusCode: 413,
+    code: 'IMAGE_TOO_LARGE',
+    message: 'Image file size exceeds the 5 MB maximum limit.',
+  },
+  INVALID_CURRENCY_PRECISION: {
+    statusCode: 400,
+    code: 'INVALID_CURRENCY_PRECISION',
+    message: 'Price decimal precision is not permitted for this restaurant currency.',
+  },
+  INVALID_MENU_PRICE: {
+    statusCode: 400,
+    code: 'INVALID_MENU_PRICE',
+    message: 'Menu item price must be a valid non-negative monetary amount.',
+  },
+  INVALID_CATEGORY_NAME: {
+    statusCode: 400,
+    code: 'INVALID_CATEGORY_NAME',
+    message: 'Category name must be between 1 and 80 characters.',
+  },
+  INVALID_CATEGORY_ORDER: {
+    statusCode: 400,
+    code: 'INVALID_CATEGORY_ORDER',
+    message: 'Submitted category order payload is invalid or incomplete.',
+  },
+  INVALID_VARIANT_CONFIGURATION: {
+    statusCode: 400,
+    code: 'INVALID_VARIANT_CONFIGURATION',
+    message: 'One or more menu item variants are invalid.',
+  },
+  INVALID_MODIFIER_CONFIGURATION: {
+    statusCode: 400,
+    code: 'INVALID_MODIFIER_CONFIGURATION',
+    message: 'One or more menu modifier groups or options are invalid.',
+  },
+  INVALID_IMAGE_DIMENSIONS: {
+    statusCode: 400,
+    code: 'INVALID_IMAGE_DIMENSIONS',
+    message: 'Image dimensions are invalid or exceed allowed limits.',
+  },
+  INVALID_IMAGE: {
+    statusCode: 400,
+    code: 'INVALID_IMAGE',
+    message: 'Image payload or content checksum is invalid.',
+  },
+  INVALID_VERSION: {
+    statusCode: 400,
+    code: 'INVALID_VERSION',
+    message: 'A valid positive version integer is required.',
+  },
+  INVALID_SETTINGS_VERSION: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_RESTAURANT_NAME: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_DESCRIPTION: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_CONTACT_EMAIL: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_CONTACT_PHONE: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_ADDRESS: {
+    statusCode: 400,
+    code: 'VALIDATION_ERROR',
+    message: 'One or more restaurant settings fields failed validation.',
+  },
+  INVALID_TABLE_NUMBER: {
+    statusCode: 400,
+    code: 'INVALID_TABLE_NUMBER',
+    message: 'Table number must be between 1 and 30 characters.',
+  },
+  INVALID_TABLE_DISPLAY_NAME: {
+    statusCode: 400,
+    code: 'INVALID_TABLE_DISPLAY_NAME',
+    message: 'Table display name cannot exceed 60 characters.',
+  },
+  INVALID_SEATING_CAPACITY: {
+    statusCode: 400,
+    code: 'INVALID_SEATING_CAPACITY',
+    message: 'Seating capacity must be between 1 and 50.',
+  },
+  INVALID_IDEMPOTENCY_KEY: {
+    statusCode: 400,
+    code: 'INVALID_IDEMPOTENCY_KEY',
+    message: 'A valid UUID idempotency key is required.',
+  },
+  INVALID_ORDER_ITEMS: {
+    statusCode: 400,
+    code: 'INVALID_ORDER_ITEMS',
+    message: 'Order must contain between 1 and 30 valid line items.',
+  },
+  INVALID_ITEM_QUANTITY: {
+    statusCode: 400,
+    code: 'INVALID_ITEM_QUANTITY',
+    message: 'Item quantity must be between 1 and 50.',
+  },
+  INVALID_ITEM_INSTRUCTIONS: {
+    statusCode: 400,
+    code: 'INVALID_ITEM_INSTRUCTIONS',
+    message: 'Item instructions cannot exceed 250 characters.',
+  },
+  INVALID_CUSTOMER_NOTES: {
+    statusCode: 400,
+    code: 'INVALID_CUSTOMER_NOTES',
+    message: 'Order notes cannot exceed 300 characters.',
+  },
+  ITEM_UNAVAILABLE: {
+    statusCode: 409,
+    code: 'ITEM_UNAVAILABLE',
+    message: 'One or more selected menu items are currently unavailable.',
+  },
+  VARIANT_UNAVAILABLE: {
+    statusCode: 409,
+    code: 'VARIANT_UNAVAILABLE',
+    message: 'Selected dish portion variant is currently unavailable.',
+  },
+  MODIFIER_UNAVAILABLE: {
+    statusCode: 409,
+    code: 'MODIFIER_UNAVAILABLE',
+    message: 'One or more selected add-on options are currently unavailable.',
+  },
+  MODIFIER_SELECTION_INVALID: {
+    statusCode: 400,
+    code: 'MODIFIER_SELECTION_INVALID',
+    message: 'Selected add-ons do not satisfy the dish customization requirements.',
+  },
+  INVALID_ORDER_STATUS: {
+    statusCode: 400,
+    code: 'INVALID_ORDER_STATUS',
+    message: 'The requested order status is invalid.',
+  },
+  REJECTION_REASON_REQUIRED: {
+    statusCode: 400,
+    code: 'REJECTION_REASON_REQUIRED',
+    message: 'A reason is required when rejecting an order.',
+  },
+  INVALID_SERVICE_REQUEST_TYPE: {
+    statusCode: 400,
+    code: 'INVALID_SERVICE_REQUEST_TYPE',
+    message: 'Invalid service request type.',
+  },
+  CUSTOM_MESSAGE_REQUIRED: {
+    statusCode: 400,
+    code: 'CUSTOM_MESSAGE_REQUIRED',
+    message: 'Please provide a short message for a custom service request.',
+  },
+  INVALID_CUSTOM_MESSAGE: {
+    statusCode: 400,
+    code: 'INVALID_CUSTOM_MESSAGE',
+    message: 'Service request message cannot exceed 200 characters.',
+  },
+  INVALID_SERVICE_REQUEST_STATUS: {
+    statusCode: 400,
+    code: 'INVALID_SERVICE_REQUEST_STATUS',
+    message: 'Invalid service request status.',
+  },
+  INVALID_ASSIGNEE: {
+    statusCode: 400,
+    code: 'INVALID_ASSIGNEE',
+    message: 'Assigned staff member must be an active waiter, manager, or owner of this restaurant.',
+  },
+});
+
+const sanitizeLogText = (raw) =>
+  String(raw ?? '')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,2}\b/g, '[REDACTED_JWT]')
+    .replace(/\bsb_secret_[A-Za-z0-9_-]+\b/g, '[REDACTED_SECRET]');
 
 const parseRetryAfterSeconds = (rawDetail) => {
   if (typeof rawDetail !== 'string') return null;
@@ -316,6 +575,14 @@ const mapPostgresError = (err) => {
           details: null,
         };
       }
+      if (hint === 'TABLE_NUMBER_DUPLICATE' || err.constraint === 'uq_restaurant_tables_number_per_restaurant') {
+        return {
+          statusCode: 409,
+          code: 'TABLE_NUMBER_DUPLICATE',
+          message: 'A table with this number already exists in this restaurant.',
+          details: null,
+        };
+      }
       return {
         statusCode: 409,
         code: 'DUPLICATE_RESOURCE',
@@ -331,59 +598,21 @@ const mapPostgresError = (err) => {
       };
     case '23502':
     case '23514':
-    case '22023':
-      if (hint === 'INVALID_REQUEST_ID') {
+    case '22023': {
+      const validationMapped = VALIDATION_22023_HINT_MAP[hint];
+      if (validationMapped) {
         return {
-          statusCode: 400,
-          code: 'INVALID_REQUEST_ID',
-          message: 'A valid UUID request identifier is required',
+          statusCode: validationMapped.statusCode,
+          code: validationMapped.code,
+          message: validationMapped.message,
           details: null,
         };
       }
-      if (hint === 'INVALID_RECIPIENT_EMAIL') {
+      if (err.constraint === 'chk_menu_items_allergens_canonical') {
         return {
           statusCode: 400,
-          code: 'VALIDATION_ERROR',
-          message: 'A valid recipient email address is required',
-          details: null,
-        };
-      }
-      if (hint === 'UNSUPPORTED_CURRENCY') {
-        return {
-          statusCode: 400,
-          code: 'UNSUPPORTED_CURRENCY',
-          message: 'The selected currency code is not supported.',
-          details: null,
-        };
-      }
-      if (hint === 'INVALID_TIMEZONE') {
-        return {
-          statusCode: 400,
-          code: 'INVALID_TIMEZONE',
-          message: 'Please provide a valid IANA timezone identifier.',
-          details: null,
-        };
-      }
-      if (hint === 'INVALID_TAX_RATE') {
-        return {
-          statusCode: 400,
-          code: 'INVALID_TAX_RATE',
-          message: 'Tax rate must be between 0 and 100.',
-          details: null,
-        };
-      }
-      if (
-        hint === 'INVALID_SETTINGS_VERSION' ||
-        hint === 'INVALID_RESTAURANT_NAME' ||
-        hint === 'INVALID_DESCRIPTION' ||
-        hint === 'INVALID_CONTACT_EMAIL' ||
-        hint === 'INVALID_CONTACT_PHONE' ||
-        hint === 'INVALID_ADDRESS'
-      ) {
-        return {
-          statusCode: 400,
-          code: 'VALIDATION_ERROR',
-          message: 'One or more restaurant settings fields failed validation.',
+          code: 'INVALID_ALLERGEN',
+          message: 'One or more allergen values are unsupported or duplicated.',
           details: null,
         };
       }
@@ -393,6 +622,7 @@ const mapPostgresError = (err) => {
         message: 'Request data failed database validation constraints',
         details: null,
       };
+    }
     case '22P02':
       return {
         statusCode: 400,
@@ -419,10 +649,73 @@ const mapPostgresError = (err) => {
     }
     case '40P01':
     case '40001':
+      if (hint === 'TABLE_VERSION_CONFLICT') {
+        return {
+          statusCode: 409,
+          code: 'TABLE_VERSION_CONFLICT',
+          message: 'This table was updated by another session. Reload and try again.',
+          details: null,
+        };
+      }
+      if (hint === 'ORDER_VERSION_CONFLICT') {
+        return {
+          statusCode: 409,
+          code: 'ORDER_VERSION_CONFLICT',
+          message: 'This order was updated by another staff member. Refreshing latest state.',
+          details: null,
+        };
+      }
+      if (hint === 'SERVICE_REQUEST_VERSION_CONFLICT') {
+        return {
+          statusCode: 409,
+          code: 'SERVICE_REQUEST_VERSION_CONFLICT',
+          message: 'This service request was updated by another staff member. Refreshing latest state.',
+          details: null,
+        };
+      }
       return {
         statusCode: 409,
         code: 'CONCURRENT_MODIFICATION',
         message: 'A concurrent update conflict occurred. Please retry the operation',
+        details: null,
+      };
+    case 'P0002':
+      if (hint === 'TABLE_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'TABLE_NOT_FOUND',
+          message: 'The requested table was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'ORDER_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'ORDER_NOT_FOUND',
+          message: 'The requested order was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'SERVICE_REQUEST_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'SERVICE_REQUEST_NOT_FOUND',
+          message: 'The requested service request was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'RESTAURANT_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'RESTAURANT_NOT_FOUND',
+          message: 'The requested restaurant was not found.',
+          details: null,
+        };
+      }
+      return {
+        statusCode: 404,
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'The requested resource was not found',
         details: null,
       };
     case 'PGRST116':
@@ -430,6 +723,17 @@ const mapPostgresError = (err) => {
         statusCode: 404,
         code: 'RESOURCE_NOT_FOUND',
         message: 'The requested resource was not found',
+        details: null,
+      };
+    case 'PGRST202':
+    case 'PGRST205':
+    case '42P01':
+    case '42883':
+      return {
+        statusCode: 503,
+        code: 'DATABASE_MIGRATION_REQUIRED',
+        message:
+          'This feature requires a pending database migration that has not been applied to the active Supabase project yet.',
         details: null,
       };
     case 'P0001': {
@@ -529,7 +833,11 @@ export const errorHandler = (err, req, res, _next) => {
   const normalized = normalizeError(err);
 
   if (normalized.statusCode >= 500) {
-    console.error(`[ERROR] ${req.method} ${req.originalUrl}:`, err?.message || err);
+    const safeCode = typeof err?.code === 'string' ? ` [${err.code}]` : '';
+    console.error(
+      `[ERROR] ${req.method} ${req.originalUrl}${safeCode}:`,
+      sanitizeLogText(err?.message || 'Unexpected error')
+    );
   }
 
   if (

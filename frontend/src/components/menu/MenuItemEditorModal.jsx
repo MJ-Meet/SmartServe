@@ -140,6 +140,23 @@ export function MenuItemEditorModal({
     return () => onDirtyChange?.(false);
   }, [isDirty, onDirtyChange]);
 
+  useEffect(() => {
+    if (!isOpen || confirmDiscardOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (saving || imageBusy) return;
+        if (isDirty) {
+          setConfirmDiscardOpen(true);
+        } else {
+          onClose();
+        }
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, confirmDiscardOpen, saving, imageBusy, isDirty, onClose]);
+
   if (!isOpen) return null;
 
   const handleRequestClose = () => {
@@ -671,6 +688,9 @@ export function MenuItemEditorModal({
                     placeholder="e.g. Served warm"
                     className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
                   />
+                  {fieldErrors.itemNotes && (
+                    <p className="mt-1 text-xs text-red-700">{fieldErrors.itemNotes}</p>
+                  )}
                 </div>
               </div>
 
@@ -725,6 +745,7 @@ export function MenuItemEditorModal({
                   <div key={idx} className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
+                      aria-label={`Variant ${idx + 1} label`}
                       value={v.label}
                       onChange={(e) => {
                         const next = [...draft.variants];
@@ -736,6 +757,7 @@ export function MenuItemEditorModal({
                     />
                     <input
                       type="number"
+                      aria-label={`Variant ${idx + 1} price`}
                       step="any"
                       min="0"
                       value={v.price}
@@ -813,6 +835,7 @@ export function MenuItemEditorModal({
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
+                        aria-label={`Add-on group ${gIdx + 1} name`}
                         value={g.name}
                         onChange={(e) => {
                           const next = [...draft.modifierGroups];
@@ -822,6 +845,18 @@ export function MenuItemEditorModal({
                         placeholder="Group name (e.g. Choice of Sauce)"
                         className="min-w-[160px] flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-sm"
                       />
+                      <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
+                        <input
+                          type="checkbox"
+                          checked={g.isAvailable !== false}
+                          onChange={(e) => {
+                            const next = [...draft.modifierGroups];
+                            next[gIdx] = { ...next[gIdx], isAvailable: e.target.checked };
+                            setDraft({ ...draft, modifierGroups: next });
+                          }}
+                        />
+                        Available
+                      </label>
                       <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
                         <input
                           type="checkbox"
@@ -843,6 +878,7 @@ export function MenuItemEditorModal({
                         Max:
                         <input
                           type="number"
+                          aria-label={`Add-on group ${gIdx + 1} max selections`}
                           min="1"
                           max="20"
                           value={g.maxSelections}
@@ -874,6 +910,7 @@ export function MenuItemEditorModal({
                         <div key={oIdx} className="flex flex-wrap items-center gap-2">
                           <input
                             type="text"
+                            aria-label={`Group ${gIdx + 1} option ${oIdx + 1} name`}
                             value={o.name}
                             onChange={(e) => {
                               const next = [...draft.modifierGroups];
@@ -887,6 +924,7 @@ export function MenuItemEditorModal({
                           />
                           <input
                             type="number"
+                            aria-label={`Group ${gIdx + 1} option ${oIdx + 1} extra price`}
                             step="any"
                             min="0"
                             value={o.additionalPrice}
@@ -900,6 +938,20 @@ export function MenuItemEditorModal({
                             placeholder="Extra price"
                             className="w-24 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs"
                           />
+                          <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
+                            <input
+                              type="checkbox"
+                              checked={o.isAvailable !== false}
+                              onChange={(e) => {
+                                const next = [...draft.modifierGroups];
+                                const opts = [...next[gIdx].options];
+                                opts[oIdx] = { ...opts[oIdx], isAvailable: e.target.checked };
+                                next[gIdx] = { ...next[gIdx], options: opts };
+                                setDraft({ ...draft, modifierGroups: next });
+                              }}
+                            />
+                            Available
+                          </label>
                           <button
                             type="button"
                             onClick={() => {

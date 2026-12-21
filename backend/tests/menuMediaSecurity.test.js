@@ -10,6 +10,8 @@ import { TEST_IDS, startMockSupabaseServer } from './helpers/mockSupabaseServer.
 
 let uploadAndAttachMenuItemImage;
 let removeMenuItemImage;
+let createSignedMenuImageUrls;
+let cleanupAbandonedRestaurantMedia;
 let createApp;
 let mock;
 
@@ -45,7 +47,12 @@ test.before(async () => {
   process.env.SUPABASE_SECRET_KEY = '';
   process.env.CORS_ORIGINS = 'http://localhost:5173';
 
-  ({ uploadAndAttachMenuItemImage, removeMenuItemImage } = await import('../src/services/menuMedia.service.js'));
+  ({
+    uploadAndAttachMenuItemImage,
+    removeMenuItemImage,
+    createSignedMenuImageUrls,
+    cleanupAbandonedRestaurantMedia,
+  } = await import('../src/services/menuMedia.service.js'));
   ({ createApp } = await import('../src/app.js'));
 });
 
@@ -438,4 +445,235 @@ test('Issue B HTTP Authorization: Express enforces auth, role, tenant, and venue
     else process.env.SUPABASE_SECRET_KEY = prevSecret;
     await new Promise((resolve) => srv.close(resolve));
   }
+});
+
+test('MED-01: createSignedMenuImageUrls batches requests (300s TTL), filters cross-tenant paths, handles empty/missing/errors, and chunks large menus', async () => {
+  // 1. Empty list makes zero Storage calls
+  let calls = [];
+  const emptyClient = {
+    storage: {
+      from: () => ({
+        createSignedUrls: async (paths, ttl) => {
+          calls.push({ paths, ttl });
+          return { data: [], error: null };
+        },
+      }),
+    },
+  };
+  const emptyResult = await createSignedMenuImageUrls(emptyClient, [], { restaurantId: TEST_IDS.REST_A });
+  assert.equal(emptyResult.size, 0);
+  assert.equal(calls.length, 0);
+
+  // 2. Multiple images, duplicates, missing object error, and foreign tenant path filtering
+  const pathA1 = `${TEST_IDS.REST_A}/${ITEM_ID}/a1.webp`;
+  const pathA2 = `${TEST_IDS.REST_A}/${ITEM_ID}/a2.webp`;
+  const pathMissing = `${TEST_IDS.REST_A}/${ITEM_ID}/missing.webp`;
+  const pathForeignB = `${TEST_IDS.REST_B}/${ITEM_ID}/foreign.webp`;
+
+  calls = [];
+  const batchClient = {
+    storage: {
+      from: (bucket) => {
+        assert.equal(bucket, 'menu-images');
+        return {
+          createSignedUrls: async (paths, ttl) => {
+            calls.push({ paths, ttl });
+            return {
+              data: [
+                { path: pathA1, signedUrl: 'https://signed.local/a1.webp?token=1', error: null },
+                { path: pathA2, signedUrl: 'https://signed.local/a2.webp?token=2', error: null },
+                { path: pathMissing, signedUrl: null, error: 'Object not found' },
+              ],
+              error: null,
+            };
+          },
+        };
+      },
+    },
+  };
+
+  const batchMap = await createSignedMenuImageUrls(
+    batchClient,
+    [pathA1, pathA1, pathA2, pathMissing, pathForeignB, null, ''],
+    { restaurantId: TEST_IDS.REST_A }
+  );
+  assert.equal(calls.length, 1, 'All same-restaurant images should be signed in a single batch call');
+  assert.equal(calls[0].ttl, 300);
+  assert.deepEqual(calls[0].paths, [pathA1, pathA2, pathMissing]);
+  assert.equal(batchMap.get(pathA1), 'https://signed.local/a1.webp?token=1');
+  assert.equal(batchMap.get(pathA2), 'https://signed.local/a2.webp?token=2');
+  assert.equal(batchMap.has(pathMissing), false);
+  assert.equal(batchMap.has(pathForeignB), false);
+
+  // 3. Large menu (250 items) chunks into 3 batched calls (100, 100, 50)
+  const largePaths = Array.from({ length: 250 }, (_, i) => `${TEST_IDS.REST_A}/${ITEM_ID}/dish-${i}.webp`);
+  const chunkSizes = [];
+  const largeClient = {
+    storage: {
+      from: () => ({
+        createSignedUrls: async (paths, ttl) => {
+          assert.equal(ttl, 300);
+          chunkSizes.push(paths.length);
+          return {
+            data: paths.map((p, idx) => ({ path: p, signedUrl: `https://signed.local/${idx}`, error: null })),
+            error: null,
+          };
+        },
+      }),
+    },
+  };
+  const largeMap = await createSignedMenuImageUrls(largeClient, largePaths, { restaurantId: TEST_IDS.REST_A });
+  assert.deepEqual(chunkSizes, [100, 100, 50]);
+  assert.equal(largeMap.size, 250);
+
+  // 4. Storage error / thrown exception degrades gracefully to empty map without crashing
+  const errorClient = {
+    storage: {
+      from: () => ({
+        createSignedUrls: async () => {
+          throw new Error('Storage temporarily unavailable');
+        },
+      }),
+    },
+  };
+  const errMap = await createSignedMenuImageUrls(errorClient, [pathA1], { restaurantId: TEST_IDS.REST_A });
+  assert.equal(errMap.size, 0);
+});
+
+test('MED-02: cleanupAbandonedRestaurantMedia safely cleans expired/failed rows, preserves attached/active reservations, isolates tenants, handles partial failures, and is idempotent', async () => {
+  const nowIso = '2026-12-21T12:00:00.000Z';
+  const expiredReservedId = '11111111-1111-4111-8111-000000000001';
+  const failedRetryId = '11111111-1111-4111-8111-000000000002';
+  const pendingDeleteFailId = '11111111-1111-4111-8111-000000000003';
+  const attachedProtectedId = '11111111-1111-4111-8111-000000000004';
+  const activeUnexpiredId = '11111111-1111-4111-8111-000000000005';
+  const crossTenantForeignId = '11111111-1111-4111-8111-000000000006';
+
+  const mockRows = [
+    {
+      id: expiredReservedId,
+      restaurant_id: TEST_IDS.REST_A,
+      object_path: `${TEST_IDS.REST_A}/${ITEM_ID}/${expiredReservedId}.webp`,
+      status: 'reserved',
+      expires_at: '2026-12-21T11:30:00.000Z',
+    },
+    {
+      id: failedRetryId,
+      restaurant_id: TEST_IDS.REST_A,
+      object_path: `${TEST_IDS.REST_A}/${ITEM_ID}/${failedRetryId}.webp`,
+      status: 'failed',
+      expires_at: '2026-12-21T11:00:00.000Z',
+    },
+    {
+      id: pendingDeleteFailId,
+      restaurant_id: TEST_IDS.REST_A,
+      object_path: `${TEST_IDS.REST_A}/${ITEM_ID}/${pendingDeleteFailId}.webp`,
+      status: 'deletion_pending',
+      expires_at: '2026-12-21T11:00:00.000Z',
+    },
+    // Defense-in-depth rows that MUST be skipped even if returned by storage/query layer
+    {
+      id: attachedProtectedId,
+      restaurant_id: TEST_IDS.REST_A,
+      object_path: `${TEST_IDS.REST_A}/${ITEM_ID}/${attachedProtectedId}.webp`,
+      status: 'attached',
+      expires_at: '2026-12-21T11:00:00.000Z',
+    },
+    {
+      id: activeUnexpiredId,
+      restaurant_id: TEST_IDS.REST_A,
+      object_path: `${TEST_IDS.REST_A}/${ITEM_ID}/${activeUnexpiredId}.webp`,
+      status: 'reserved',
+      expires_at: '2026-12-21T12:14:00.000Z',
+    },
+    {
+      id: crossTenantForeignId,
+      restaurant_id: TEST_IDS.REST_B,
+      object_path: `${TEST_IDS.REST_B}/${ITEM_ID}/${crossTenantForeignId}.webp`,
+      status: 'expired',
+      expires_at: '2026-12-21T11:00:00.000Z',
+    },
+  ];
+
+  const removedPaths = [];
+  const rpcCalls = [];
+  let runNumber = 0;
+
+  const publisherMock = {
+    from: (table) => {
+      assert.equal(table, 'menu_item_media');
+      const chain = {
+        select: () => chain,
+        eq: (col, val) => {
+          assert.equal(col, 'restaurant_id');
+          assert.equal(val, TEST_IDS.REST_A);
+          return chain;
+        },
+        or: () => chain,
+        order: () => chain,
+        limit: async () => {
+          runNumber += 1;
+          return { data: runNumber === 1 ? mockRows : [], error: null };
+        },
+      };
+      return chain;
+    },
+    storage: {
+      from: (bucket) => {
+        assert.equal(bucket, 'menu-images');
+        return {
+          remove: async (paths) => {
+            removedPaths.push(...paths);
+            if (paths[0].includes(pendingDeleteFailId)) {
+              return { error: { message: 'Transient Storage remove error' } };
+            }
+            return { error: null };
+          },
+        };
+      },
+    },
+    rpc: async (fn, params) => {
+      assert.equal(fn, 'mark_menu_item_media_cleanup_state');
+      rpcCalls.push(params);
+      return { data: { status: params.p_new_status }, error: null };
+    },
+  };
+
+  const firstRun = await cleanupAbandonedRestaurantMedia({
+    restaurantId: TEST_IDS.REST_A,
+    mediaPublisherClient: publisherMock,
+    nowIso,
+  });
+
+  assert.equal(firstRun.scannedCount, 6);
+  assert.equal(firstRun.deletedCount, 2);
+  assert.equal(firstRun.failedCount, 1);
+  assert.equal(firstRun.skippedCount, 3);
+
+  assert.deepEqual(removedPaths, [
+    `${TEST_IDS.REST_A}/${ITEM_ID}/${expiredReservedId}.webp`,
+    `${TEST_IDS.REST_A}/${ITEM_ID}/${failedRetryId}.webp`,
+    `${TEST_IDS.REST_A}/${ITEM_ID}/${pendingDeleteFailId}.webp`,
+  ]);
+  assert.equal(
+    rpcCalls.find((c) => c.p_media_id === expiredReservedId)?.p_new_status,
+    'deleted'
+  );
+  assert.equal(
+    rpcCalls.find((c) => c.p_media_id === failedRetryId)?.p_new_status,
+    'deleted'
+  );
+  assert.equal(
+    rpcCalls.find((c) => c.p_media_id === pendingDeleteFailId)?.p_new_status,
+    'failed'
+  );
+
+  // Second idempotent run when no abandoned rows remain performs zero Storage removes
+  const secondRun = await cleanupAbandonedRestaurantMedia({
+    restaurantId: TEST_IDS.REST_A,
+    mediaPublisherClient: publisherMock,
+    nowIso,
+  });
+  assert.deepEqual(secondRun, { scannedCount: 0, deletedCount: 0, failedCount: 0, skippedCount: 0 });
+  assert.equal(removedPaths.length, 3);
 });

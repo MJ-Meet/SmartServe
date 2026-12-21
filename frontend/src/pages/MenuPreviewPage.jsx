@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, EyeOff, Image as ImageIcon, Monitor, Smartphone } from 'lucide-react';
+import { ArrowLeft, EyeOff, Image as ImageIcon, Lock, Monitor, Smartphone } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { createMenuService } from '../services/menuService';
@@ -16,8 +16,10 @@ const DIETARY_LABELS = Object.fromEntries(DIETARY_OPTIONS.map((d) => [d.value, d
 
 export function MenuPreviewPage() {
   const { restaurantId: paramRestaurantId } = useParams();
-  const { activeRestaurant, activeWorkspace, getTenantApiClient } = useAppContext();
+  const { activeRestaurant, activeWorkspace, activeRole, getTenantApiClient } = useAppContext();
   const currentRestaurant = activeRestaurant || activeWorkspace?.restaurant || null;
+  const resolvedRole = activeRole || activeWorkspace?.membership?.role || activeWorkspace?.role || null;
+  const isAdmin = resolvedRole === 'owner' || resolvedRole === 'manager';
   const restaurantId = paramRestaurantId || currentRestaurant?.id || '';
   const { sessionEpoch } = useAuth();
   const isVerifiedWorkspace = Boolean(
@@ -35,11 +37,11 @@ export function MenuPreviewPage() {
   const refreshingUrlsRef = useRef(false);
 
   const service = useMemo(() => {
-    if (!isVerifiedWorkspace) return null;
+    if (!isVerifiedWorkspace || !isAdmin) return null;
     const tenantClient =
       typeof getTenantApiClient === 'function' ? getTenantApiClient() : restaurantId;
     return createMenuService(tenantClient);
-  }, [isVerifiedWorkspace, getTenantApiClient, restaurantId, sessionEpoch]);
+  }, [isVerifiedWorkspace, isAdmin, getTenantApiClient, restaurantId, sessionEpoch]);
 
   const loadPreview = useCallback(
     async ({ silent = false } = {}) => {
@@ -117,6 +119,29 @@ export function MenuPreviewPage() {
   const restaurant = previewData?.restaurant || currentRestaurant;
   const currency = restaurant?.currency || 'INR';
   const categories = previewData?.categories || [];
+
+  if (isVerifiedWorkspace && !isAdmin) {
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-sm">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-stone-100 text-ink-secondary">
+          <Lock className="h-5 w-5" />
+        </div>
+        <h1 className="mt-4 text-lg font-semibold text-ink">Menu Preview Restricted</h1>
+        <p className="mt-1.5 text-sm text-ink-secondary">
+          Digital menu preview is available to restaurant owners and managers.
+        </p>
+        <div className="mt-5">
+          <Link
+            to={`/app/${restaurantId}`}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Overview
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

@@ -91,6 +91,7 @@ CREATE TABLE public.menu_categories (
   is_visible boolean NOT NULL DEFAULT true,
   is_archived boolean NOT NULL DEFAULT false,
   archived_at timestamptz,
+  pre_archive_is_visible boolean,
   version integer NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -102,8 +103,13 @@ CREATE TABLE public.menu_categories (
   CONSTRAINT chk_menu_categories_sort_order CHECK (sort_order >= 0),
   CONSTRAINT chk_menu_categories_version CHECK (version >= 1),
   CONSTRAINT chk_menu_categories_archive_consistency CHECK (
-    (is_archived = false AND archived_at IS NULL)
-    OR (is_archived = true AND archived_at IS NOT NULL)
+    (is_archived = false AND archived_at IS NULL AND pre_archive_is_visible IS NULL)
+    OR (
+      is_archived = true
+      AND archived_at IS NOT NULL
+      AND is_visible = false
+      AND pre_archive_is_visible IS NOT NULL
+    )
   )
 );
 
@@ -137,6 +143,7 @@ CREATE TABLE public.menu_items (
   is_visible boolean NOT NULL DEFAULT true,
   is_archived boolean NOT NULL DEFAULT false,
   archived_at timestamptz,
+  pre_archive_is_visible boolean,
   sort_order integer NOT NULL DEFAULT 0,
   primary_media_id uuid,
   version integer NOT NULL DEFAULT 1,
@@ -155,8 +162,24 @@ CREATE TABLE public.menu_items (
   CONSTRAINT chk_menu_items_dietary_type CHECK (
     dietary_type IN ('veg', 'non_veg', 'vegan', 'egg', 'unspecified')
   ),
-  CONSTRAINT chk_menu_items_allergens_count CHECK (
-    COALESCE(array_length(allergens, 1), 0) <= 12
+  CONSTRAINT chk_menu_items_allergens_canonical CHECK (
+    (array_ndims(allergens) IS NULL OR array_ndims(allergens) = 1)
+    AND COALESCE(array_length(allergens, 1), 0) <= 12
+    AND array_position(allergens, NULL) IS NULL
+    AND allergens <@ ARRAY[
+      'dairy',
+      'nuts',
+      'peanuts',
+      'gluten',
+      'soy',
+      'eggs',
+      'shellfish',
+      'fish',
+      'sesame',
+      'mustard',
+      'sulfites',
+      'celery'
+    ]::text[]
   ),
   CONSTRAINT chk_menu_items_prep_time CHECK (
     prep_time_minutes IS NULL OR (prep_time_minutes BETWEEN 1 AND 240)
@@ -170,8 +193,13 @@ CREATE TABLE public.menu_items (
   CONSTRAINT chk_menu_items_sort_order CHECK (sort_order >= 0),
   CONSTRAINT chk_menu_items_version CHECK (version >= 1),
   CONSTRAINT chk_menu_items_archive_consistency CHECK (
-    (is_archived = false AND archived_at IS NULL)
-    OR (is_archived = true AND archived_at IS NOT NULL)
+    (is_archived = false AND archived_at IS NULL AND pre_archive_is_visible IS NULL)
+    OR (
+      is_archived = true
+      AND archived_at IS NOT NULL
+      AND is_visible = false
+      AND pre_archive_is_visible IS NOT NULL
+    )
   )
 );
 
@@ -412,8 +440,22 @@ CREATE TRIGGER trg_01_user_menu_upload_quotas_updated_at
   EXECUTE FUNCTION public.set_updated_at();
 
 -- ----------------------------------------------------------------------------
--- 6. Extend Audit Log Actions for Menu Operations
+-- 6. Extend Audit Log Schema & Actions for Menu Operations (DB-04)
 -- ----------------------------------------------------------------------------
+ALTER TABLE public.restaurant_staff_audit_logs
+  ADD COLUMN IF NOT EXISTS target_menu_item_id uuid,
+  ADD COLUMN IF NOT EXISTS previous_availability_status text,
+  ADD COLUMN IF NOT EXISTS new_availability_status text;
+
+ALTER TABLE public.restaurant_staff_audit_logs
+  DROP CONSTRAINT IF EXISTS fk_staff_audit_logs_restaurant_menu_item;
+
+ALTER TABLE public.restaurant_staff_audit_logs
+  ADD CONSTRAINT fk_staff_audit_logs_restaurant_menu_item
+  FOREIGN KEY (restaurant_id, target_menu_item_id)
+  REFERENCES public.menu_items(restaurant_id, id)
+  ON DELETE SET NULL (target_menu_item_id);
+
 ALTER TABLE public.restaurant_staff_audit_logs
   DROP CONSTRAINT IF EXISTS restaurant_staff_audit_logs_action_check;
 
@@ -434,11 +476,30 @@ ALTER TABLE public.restaurant_staff_audit_logs
       'menu_categories_reordered',
       'menu_item_created',
       'menu_item_updated',
+      'menu_item_availability_changed',
       'menu_item_archived',
       'menu_item_restored',
       'menu_items_bulk_updated',
       'menu_item_media_attached',
       'menu_item_media_removed'
+    )
+  );
+
+ALTER TABLE public.restaurant_staff_audit_logs
+  DROP CONSTRAINT IF EXISTS chk_staff_audit_availability_fields;
+
+ALTER TABLE public.restaurant_staff_audit_logs
+  ADD CONSTRAINT chk_staff_audit_availability_fields CHECK (
+    (
+      action = 'menu_item_availability_changed'
+      AND previous_availability_status IN ('available', 'unavailable')
+      AND new_availability_status IN ('available', 'unavailable')
+      AND previous_availability_status <> new_availability_status
+    )
+    OR (
+      action <> 'menu_item_availability_changed'
+      AND previous_availability_status IS NULL
+      AND new_availability_status IS NULL
     )
   );
 
@@ -518,6 +579,32 @@ BEGIN
       USING ERRCODE = '22023', HINT = 'VALIDATION_ERROR';
   END IF;
 
+  PERFORM public.assert_eligible_auth_account(v_uid, true);
+
+  SELECT p.is_active
+  INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = v_uid;
+
+  IF v_profile_active IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Active profile required'
+      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
+  END IF;
+
+  -- Pre-lock tenant membership & role check prevents cross-tenant restaurant UUID
+  -- existence/status probing and prevents unauthorized cross-tenant row locks (DB-02).
+  SELECT rm.role
+  INTO v_role
+  FROM public.restaurant_members AS rm
+  WHERE rm.restaurant_id = p_restaurant_id
+    AND rm.user_id = v_uid
+    AND rm.is_active = true;
+
+  IF v_role IS NULL OR v_role NOT IN ('owner', 'manager') THEN
+    RAISE EXCEPTION 'Owner or manager permission required'
+      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
   IF p_lock_restaurant THEN
     SELECT r.is_active, r.currency
     INTO v_restaurant_active, v_currency
@@ -532,37 +619,40 @@ BEGIN
   END IF;
 
   IF v_restaurant_active IS NULL THEN
-    RAISE EXCEPTION 'Restaurant not found'
-      USING ERRCODE = 'P0001', HINT = 'RESTAURANT_NOT_FOUND';
+    RAISE EXCEPTION 'Owner or manager permission required'
+      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
+  IF p_lock_restaurant THEN
+    -- Re-verify account, profile, and active admin role after acquiring the restaurant lock.
+    PERFORM public.assert_eligible_auth_account(v_uid, true);
+
+    SELECT p.is_active
+    INTO v_profile_active
+    FROM public.profiles AS p
+    WHERE p.id = v_uid;
+
+    IF v_profile_active IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'Active profile required'
+        USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
+    END IF;
+
+    SELECT rm.role
+    INTO v_role
+    FROM public.restaurant_members AS rm
+    WHERE rm.restaurant_id = p_restaurant_id
+      AND rm.user_id = v_uid
+      AND rm.is_active = true;
+
+    IF v_role IS NULL OR v_role NOT IN ('owner', 'manager') THEN
+      RAISE EXCEPTION 'Owner or manager permission required'
+        USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+    END IF;
   END IF;
 
   IF v_restaurant_active = false THEN
     RAISE EXCEPTION 'Restaurant is inactive'
       USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
-  END IF;
-
-  PERFORM public.assert_eligible_auth_account(v_uid, true);
-
-  SELECT p.is_active
-  INTO v_profile_active
-  FROM public.profiles AS p
-  WHERE p.id = v_uid;
-
-  IF v_profile_active IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'Active profile required'
-      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
-  END IF;
-
-  SELECT rm.role
-  INTO v_role
-  FROM public.restaurant_members AS rm
-  WHERE rm.restaurant_id = p_restaurant_id
-    AND rm.user_id = v_uid
-    AND rm.is_active = true;
-
-  IF v_role IS NULL OR v_role NOT IN ('owner', 'manager') THEN
-    RAISE EXCEPTION 'Owner or manager permission required'
-      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
   END IF;
 
   RETURN QUERY SELECT v_uid, v_role, v_currency;
@@ -659,29 +749,6 @@ BEGIN
       USING ERRCODE = '22023', HINT = 'VALIDATION_ERROR';
   END IF;
 
-  IF p_lock_restaurant THEN
-    SELECT r.is_active, r.currency
-    INTO v_restaurant_active, v_currency
-    FROM public.restaurants AS r
-    WHERE r.id = p_restaurant_id
-    FOR UPDATE;
-  ELSE
-    SELECT r.is_active, r.currency
-    INTO v_restaurant_active, v_currency
-    FROM public.restaurants AS r
-    WHERE r.id = p_restaurant_id;
-  END IF;
-
-  IF v_restaurant_active IS NULL THEN
-    RAISE EXCEPTION 'Restaurant not found'
-      USING ERRCODE = 'P0001', HINT = 'RESTAURANT_NOT_FOUND';
-  END IF;
-
-  IF v_restaurant_active = false THEN
-    RAISE EXCEPTION 'Restaurant is inactive'
-      USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
-  END IF;
-
   PERFORM public.assert_eligible_auth_account(p_actor_user_id, true);
 
   SELECT p.is_active
@@ -704,6 +771,55 @@ BEGIN
   IF v_role IS NULL OR v_role NOT IN ('owner', 'manager') THEN
     RAISE EXCEPTION 'Owner or manager permission required'
       USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
+  IF p_lock_restaurant THEN
+    SELECT r.is_active, r.currency
+    INTO v_restaurant_active, v_currency
+    FROM public.restaurants AS r
+    WHERE r.id = p_restaurant_id
+    FOR UPDATE;
+  ELSE
+    SELECT r.is_active, r.currency
+    INTO v_restaurant_active, v_currency
+    FROM public.restaurants AS r
+    WHERE r.id = p_restaurant_id;
+  END IF;
+
+  IF v_restaurant_active IS NULL THEN
+    RAISE EXCEPTION 'Owner or manager permission required'
+      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
+  IF p_lock_restaurant THEN
+    PERFORM public.assert_eligible_auth_account(p_actor_user_id, true);
+
+    SELECT p.is_active
+    INTO v_profile_active
+    FROM public.profiles AS p
+    WHERE p.id = p_actor_user_id;
+
+    IF v_profile_active IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'Active profile required'
+        USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
+    END IF;
+
+    SELECT rm.role
+    INTO v_role
+    FROM public.restaurant_members AS rm
+    WHERE rm.restaurant_id = p_restaurant_id
+      AND rm.user_id = p_actor_user_id
+      AND rm.is_active = true;
+
+    IF v_role IS NULL OR v_role NOT IN ('owner', 'manager') THEN
+      RAISE EXCEPTION 'Owner or manager permission required'
+        USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+    END IF;
+  END IF;
+
+  IF v_restaurant_active = false THEN
+    RAISE EXCEPTION 'Restaurant is inactive'
+      USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
   END IF;
 
   RETURN QUERY SELECT p_actor_user_id, v_role, v_currency;
@@ -761,21 +877,6 @@ BEGIN
       USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
   END IF;
 
-  SELECT *
-  INTO v_restaurant
-  FROM public.restaurants AS r
-  WHERE r.id = p_restaurant_id;
-
-  IF v_restaurant.id IS NULL THEN
-    RAISE EXCEPTION 'Restaurant not found'
-      USING ERRCODE = 'P0001', HINT = 'RESTAURANT_NOT_FOUND';
-  END IF;
-
-  IF v_restaurant.is_active = false THEN
-    RAISE EXCEPTION 'Restaurant is currently inactive'
-      USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
-  END IF;
-
   SELECT rm.role
   INTO v_actor_role
   FROM public.restaurant_members AS rm
@@ -786,6 +887,21 @@ BEGIN
   IF v_actor_role IS NULL OR v_actor_role NOT IN ('owner', 'manager') THEN
     RAISE EXCEPTION 'Owner or manager access is required'
       USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
+  SELECT *
+  INTO v_restaurant
+  FROM public.restaurants AS r
+  WHERE r.id = p_restaurant_id;
+
+  IF v_restaurant.id IS NULL THEN
+    RAISE EXCEPTION 'Owner or manager access is required'
+      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
+  IF v_restaurant.is_active = false THEN
+    RAISE EXCEPTION 'Restaurant is currently inactive'
+      USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
   END IF;
 
   SELECT
@@ -884,6 +1000,9 @@ BEGIN
         'targetName', sub.target_name,
         'previousRole', sub.previous_role,
         'newRole', sub.new_role,
+        'targetMenuItemId', sub.target_menu_item_id,
+        'previousAvailability', sub.previous_availability_status,
+        'newAvailability', sub.new_availability_status,
         'createdAt', sub.created_at
       )
       ORDER BY sub.created_at DESC
@@ -899,6 +1018,9 @@ BEGIN
       tp.full_name AS target_name,
       al.previous_role,
       al.new_role,
+      al.target_menu_item_id,
+      al.previous_availability_status,
+      al.new_availability_status,
       al.created_at
     FROM public.restaurant_staff_audit_logs AS al
     LEFT JOIN public.profiles AS ap ON ap.id = al.actor_user_id
@@ -1136,6 +1258,28 @@ BEGIN
 
   PERFORM public.assert_eligible_auth_account(v_uid, true);
 
+  SELECT p.is_active
+  INTO v_profile_active
+  FROM public.profiles AS p
+  WHERE p.id = v_uid;
+
+  IF v_profile_active IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Active user profile is required'
+      USING ERRCODE = '42501', HINT = 'PROFILE_DEACTIVATED';
+  END IF;
+
+  SELECT rm.role
+  INTO v_actor_role
+  FROM public.restaurant_members AS rm
+  WHERE rm.restaurant_id = p_restaurant_id
+    AND rm.user_id = v_uid
+    AND rm.is_active = true;
+
+  IF v_actor_role IS DISTINCT FROM 'owner' THEN
+    RAISE EXCEPTION 'Only an active restaurant owner may update restaurant settings'
+      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
   SELECT *
   INTO v_restaurant
   FROM public.restaurants AS r
@@ -1143,13 +1287,8 @@ BEGIN
   FOR UPDATE;
 
   IF v_restaurant.id IS NULL THEN
-    RAISE EXCEPTION 'Restaurant not found'
-      USING ERRCODE = 'P0001', HINT = 'RESTAURANT_NOT_FOUND';
-  END IF;
-
-  IF v_restaurant.is_active = false THEN
-    RAISE EXCEPTION 'Restaurant is currently inactive'
-      USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
+    RAISE EXCEPTION 'Only an active restaurant owner may update restaurant settings'
+      USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
   END IF;
 
   PERFORM public.assert_eligible_auth_account(v_uid, true);
@@ -1174,6 +1313,11 @@ BEGIN
   IF v_actor_role IS DISTINCT FROM 'owner' THEN
     RAISE EXCEPTION 'Only an active restaurant owner may update restaurant settings'
       USING ERRCODE = '42501', HINT = 'INSUFFICIENT_ROLE';
+  END IF;
+
+  IF v_restaurant.is_active = false THEN
+    RAISE EXCEPTION 'Restaurant is currently inactive'
+      USING ERRCODE = '42501', HINT = 'RESTAURANT_INACTIVE';
   END IF;
 
   IF v_restaurant.settings_version <> p_expected_settings_version THEN
@@ -1642,6 +1786,7 @@ BEGIN
 
   UPDATE public.menu_categories
   SET
+    pre_archive_is_visible = is_visible,
     is_archived = true,
     archived_at = now(),
     is_visible = false,
@@ -1656,6 +1801,7 @@ BEGIN
   RETURN jsonb_build_object(
     'id', v_updated.id,
     'isArchived', v_updated.is_archived,
+    'isVisible', v_updated.is_visible,
     'archivedAt', v_updated.archived_at,
     'version', v_updated.version
   );
@@ -1714,6 +1860,8 @@ BEGIN
   SET
     is_archived = false,
     archived_at = NULL,
+    is_visible = v_cat.pre_archive_is_visible,
+    pre_archive_is_visible = NULL,
     version = version + 1
   WHERE restaurant_id = p_restaurant_id
     AND id = p_category_id
@@ -1755,7 +1903,16 @@ DECLARE
   v_opt jsonb;
   v_idx integer := 0;
   v_opt_idx integer := 0;
+  v_raw_id text;
+  v_variant_id uuid;
   v_group_id uuid;
+  v_option_id uuid;
+  v_existing_variant_ids uuid[] := '{}'::uuid[];
+  v_existing_group_ids uuid[] := '{}'::uuid[];
+  v_existing_option_ids uuid[] := '{}'::uuid[];
+  v_used_variant_ids uuid[] := '{}'::uuid[];
+  v_used_group_ids uuid[] := '{}'::uuid[];
+  v_used_option_ids uuid[] := '{}'::uuid[];
   v_min integer;
   v_max integer;
   v_req boolean;
@@ -1772,6 +1929,12 @@ BEGIN
         USING ERRCODE = '22023', HINT = 'INVALID_VARIANT_CONFIGURATION';
     END IF;
 
+    SELECT COALESCE(array_agg(id), '{}'::uuid[])
+    INTO v_existing_variant_ids
+    FROM public.menu_item_variants
+    WHERE restaurant_id = p_restaurant_id
+      AND item_id = p_item_id;
+
     DELETE FROM public.menu_item_variants
     WHERE restaurant_id = p_restaurant_id
       AND item_id = p_item_id;
@@ -1782,6 +1945,26 @@ BEGIN
       IF char_length(v_label) < 1 OR char_length(v_label) > 60 THEN
         RAISE EXCEPTION 'Variant label must be 1 to 60 characters'
           USING ERRCODE = '22023', HINT = 'INVALID_VARIANT_CONFIGURATION';
+      END IF;
+
+      v_raw_id := NULLIF(btrim(COALESCE(v_elem ->> 'id', '')), '');
+      IF v_raw_id IS NULL THEN
+        v_variant_id := gen_random_uuid();
+      ELSE
+        BEGIN
+          v_variant_id := v_raw_id::uuid;
+        EXCEPTION WHEN invalid_text_representation THEN
+          RAISE EXCEPTION 'Invalid variant identifier'
+            USING ERRCODE = '22023', HINT = 'INVALID_VARIANT_CONFIGURATION';
+        END;
+
+        IF NOT (v_variant_id = ANY(v_existing_variant_ids))
+           OR (v_variant_id = ANY(v_used_variant_ids)) THEN
+          RAISE EXCEPTION 'Variant identifier is invalid or does not belong to this menu item'
+            USING ERRCODE = '22023', HINT = 'INVALID_VARIANT_CONFIGURATION';
+        END IF;
+
+        v_used_variant_ids := array_append(v_used_variant_ids, v_variant_id);
       END IF;
 
       v_price := public.assert_valid_menu_price((v_elem ->> 'price')::numeric, p_currency);
@@ -1796,7 +1979,7 @@ BEGIN
         sort_order
       )
       VALUES (
-        COALESCE(NULLIF(v_elem ->> 'id', '')::uuid, gen_random_uuid()),
+        v_variant_id,
         p_restaurant_id,
         p_item_id,
         v_label,
@@ -1813,6 +1996,21 @@ BEGIN
       RAISE EXCEPTION 'Invalid modifier groups configuration'
         USING ERRCODE = '22023', HINT = 'INVALID_MODIFIER_CONFIGURATION';
     END IF;
+
+    SELECT COALESCE(array_agg(g.id), '{}'::uuid[])
+    INTO v_existing_group_ids
+    FROM public.menu_modifier_groups AS g
+    WHERE g.restaurant_id = p_restaurant_id
+      AND g.item_id = p_item_id;
+
+    SELECT COALESCE(array_agg(o.id), '{}'::uuid[])
+    INTO v_existing_option_ids
+    FROM public.menu_modifier_options AS o
+    JOIN public.menu_modifier_groups AS g
+      ON g.restaurant_id = o.restaurant_id
+     AND g.id = o.group_id
+    WHERE g.restaurant_id = p_restaurant_id
+      AND g.item_id = p_item_id;
 
     DELETE FROM public.menu_modifier_groups
     WHERE restaurant_id = p_restaurant_id
@@ -1860,7 +2058,25 @@ BEGIN
           USING ERRCODE = '22023', HINT = 'INVALID_MODIFIER_CONFIGURATION';
       END IF;
 
-      v_group_id := COALESCE(NULLIF(v_elem ->> 'id', '')::uuid, gen_random_uuid());
+      v_raw_id := NULLIF(btrim(COALESCE(v_elem ->> 'id', '')), '');
+      IF v_raw_id IS NULL THEN
+        v_group_id := gen_random_uuid();
+      ELSE
+        BEGIN
+          v_group_id := v_raw_id::uuid;
+        EXCEPTION WHEN invalid_text_representation THEN
+          RAISE EXCEPTION 'Invalid modifier group identifier'
+            USING ERRCODE = '22023', HINT = 'INVALID_MODIFIER_CONFIGURATION';
+        END;
+
+        IF NOT (v_group_id = ANY(v_existing_group_ids))
+           OR (v_group_id = ANY(v_used_group_ids)) THEN
+          RAISE EXCEPTION 'Modifier group identifier is invalid or does not belong to this menu item'
+            USING ERRCODE = '22023', HINT = 'INVALID_MODIFIER_CONFIGURATION';
+        END IF;
+
+        v_used_group_ids := array_append(v_used_group_ids, v_group_id);
+      END IF;
 
       INSERT INTO public.menu_modifier_groups (
         id,
@@ -1893,6 +2109,26 @@ BEGIN
             USING ERRCODE = '22023', HINT = 'INVALID_MODIFIER_CONFIGURATION';
         END IF;
 
+        v_raw_id := NULLIF(btrim(COALESCE(v_opt ->> 'id', '')), '');
+        IF v_raw_id IS NULL THEN
+          v_option_id := gen_random_uuid();
+        ELSE
+          BEGIN
+            v_option_id := v_raw_id::uuid;
+          EXCEPTION WHEN invalid_text_representation THEN
+            RAISE EXCEPTION 'Invalid modifier option identifier'
+              USING ERRCODE = '22023', HINT = 'INVALID_MODIFIER_CONFIGURATION';
+          END;
+
+          IF NOT (v_option_id = ANY(v_existing_option_ids))
+             OR (v_option_id = ANY(v_used_option_ids)) THEN
+            RAISE EXCEPTION 'Modifier option identifier is invalid or does not belong to this menu item'
+              USING ERRCODE = '22023', HINT = 'INVALID_MODIFIER_CONFIGURATION';
+          END IF;
+
+          v_used_option_ids := array_append(v_used_option_ids, v_option_id);
+        END IF;
+
         v_price := public.assert_valid_menu_price(
           COALESCE((v_opt ->> 'additionalPrice')::numeric, 0),
           p_currency
@@ -1908,7 +2144,7 @@ BEGIN
           sort_order
         )
         VALUES (
-          COALESCE(NULLIF(v_opt ->> 'id', '')::uuid, gen_random_uuid()),
+          v_option_id,
           p_restaurant_id,
           v_group_id,
           v_opt_name,
@@ -1954,6 +2190,7 @@ DECLARE
   v_name text;
   v_desc text;
   v_notes text;
+  v_allergens text[];
   v_price numeric(12,2);
   v_next_sort integer;
   v_row public.menu_items%ROWTYPE;
@@ -1973,7 +2210,7 @@ BEGIN
   FOR SHARE;
 
   IF v_cat.id IS NULL THEN
-    RAISE EXCEPTION 'Menu category not found for this restaurant'
+    RAISE EXCEPTION 'Menu category not found'
       USING ERRCODE = 'P0001', HINT = 'MENU_CATEGORY_NOT_FOUND';
   END IF;
 
@@ -1998,6 +2235,24 @@ BEGIN
   IF v_notes IS NOT NULL AND char_length(v_notes) > 250 THEN
     RAISE EXCEPTION 'Item notes must be 250 characters or fewer'
       USING ERRCODE = '22023';
+  END IF;
+
+  v_allergens := COALESCE(p_allergens, '{}'::text[]);
+  IF (array_ndims(v_allergens) IS NOT NULL AND array_ndims(v_allergens) <> 1)
+     OR COALESCE(array_length(v_allergens, 1), 0) > 12
+     OR array_position(v_allergens, NULL) IS NOT NULL
+     OR NOT (
+       v_allergens <@ ARRAY[
+         'dairy', 'nuts', 'peanuts', 'gluten', 'soy', 'eggs',
+         'shellfish', 'fish', 'sesame', 'mustard', 'sulfites', 'celery'
+       ]::text[]
+     )
+     OR (
+       SELECT count(*) <> count(DISTINCT a)
+       FROM unnest(v_allergens) AS a
+     ) THEN
+    RAISE EXCEPTION 'Unsupported or duplicate allergen value'
+      USING ERRCODE = '22023', HINT = 'INVALID_ALLERGEN';
   END IF;
 
   v_price := public.assert_valid_menu_price(p_base_price, v_admin.restaurant_currency);
@@ -2029,7 +2284,7 @@ BEGIN
     v_desc,
     v_price,
     COALESCE(p_dietary_type, 'unspecified'),
-    COALESCE(p_allergens, '{}'::text[]),
+    v_allergens,
     p_prep_time_minutes,
     v_notes,
     COALESCE(p_availability_status, 'available'),
@@ -2051,8 +2306,18 @@ BEGIN
   SET menu_currency_lock_version = menu_currency_lock_version + 1
   WHERE id = p_restaurant_id;
 
-  INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
-  VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_created');
+  INSERT INTO public.restaurant_staff_audit_logs (
+    restaurant_id,
+    actor_user_id,
+    action,
+    target_menu_item_id
+  )
+  VALUES (
+    p_restaurant_id,
+    v_admin.actor_user_id,
+    'menu_item_created',
+    v_row.id
+  );
 
   RETURN jsonb_build_object(
     'id', v_row.id,
@@ -2101,6 +2366,7 @@ DECLARE
   v_name text;
   v_desc text;
   v_notes text;
+  v_allergens text[];
   v_price numeric(12,2);
 BEGIN
   IF p_item_id IS NULL OR p_expected_version IS NULL OR p_expected_version < 1 THEN
@@ -2167,6 +2433,24 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
+  v_allergens := COALESCE(p_allergens, '{}'::text[]);
+  IF (array_ndims(v_allergens) IS NOT NULL AND array_ndims(v_allergens) <> 1)
+     OR COALESCE(array_length(v_allergens, 1), 0) > 12
+     OR array_position(v_allergens, NULL) IS NOT NULL
+     OR NOT (
+       v_allergens <@ ARRAY[
+         'dairy', 'nuts', 'peanuts', 'gluten', 'soy', 'eggs',
+         'shellfish', 'fish', 'sesame', 'mustard', 'sulfites', 'celery'
+       ]::text[]
+     )
+     OR (
+       SELECT count(*) <> count(DISTINCT a)
+       FROM unnest(v_allergens) AS a
+     ) THEN
+    RAISE EXCEPTION 'Unsupported or duplicate allergen value'
+      USING ERRCODE = '22023', HINT = 'INVALID_ALLERGEN';
+  END IF;
+
   v_price := public.assert_valid_menu_price(p_base_price, v_admin.restaurant_currency);
 
   UPDATE public.menu_items
@@ -2176,7 +2460,7 @@ BEGIN
     description = v_desc,
     base_price = v_price,
     dietary_type = COALESCE(p_dietary_type, 'unspecified'),
-    allergens = COALESCE(p_allergens, '{}'::text[]),
+    allergens = v_allergens,
     prep_time_minutes = p_prep_time_minutes,
     item_notes = v_notes,
     availability_status = COALESCE(p_availability_status, 'available'),
@@ -2194,8 +2478,37 @@ BEGIN
     p_modifier_groups
   );
 
-  INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
-  VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_updated');
+  INSERT INTO public.restaurant_staff_audit_logs (
+    restaurant_id,
+    actor_user_id,
+    action,
+    target_menu_item_id
+  )
+  VALUES (
+    p_restaurant_id,
+    v_admin.actor_user_id,
+    'menu_item_updated',
+    v_updated.id
+  );
+
+  IF v_item.availability_status IS DISTINCT FROM v_updated.availability_status THEN
+    INSERT INTO public.restaurant_staff_audit_logs (
+      restaurant_id,
+      actor_user_id,
+      action,
+      target_menu_item_id,
+      previous_availability_status,
+      new_availability_status
+    )
+    VALUES (
+      p_restaurant_id,
+      v_admin.actor_user_id,
+      'menu_item_availability_changed',
+      v_updated.id,
+      v_item.availability_status,
+      v_updated.availability_status
+    );
+  END IF;
 
   RETURN jsonb_build_object(
     'id', v_updated.id,
@@ -2267,6 +2580,25 @@ BEGIN
     AND id = p_item_id
   RETURNING * INTO v_updated;
 
+  IF v_item.availability_status IS DISTINCT FROM v_updated.availability_status THEN
+    INSERT INTO public.restaurant_staff_audit_logs (
+      restaurant_id,
+      actor_user_id,
+      action,
+      target_menu_item_id,
+      previous_availability_status,
+      new_availability_status
+    )
+    VALUES (
+      p_restaurant_id,
+      v_admin.actor_user_id,
+      'menu_item_availability_changed',
+      v_updated.id,
+      v_item.availability_status,
+      v_updated.availability_status
+    );
+  END IF;
+
   RETURN jsonb_build_object(
     'id', v_updated.id,
     'availabilityStatus', v_updated.availability_status,
@@ -2326,6 +2658,7 @@ BEGIN
 
   UPDATE public.menu_items
   SET
+    pre_archive_is_visible = is_visible,
     is_archived = true,
     archived_at = now(),
     is_visible = false,
@@ -2334,12 +2667,23 @@ BEGIN
     AND id = p_item_id
   RETURNING * INTO v_updated;
 
-  INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
-  VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_archived');
+  INSERT INTO public.restaurant_staff_audit_logs (
+    restaurant_id,
+    actor_user_id,
+    action,
+    target_menu_item_id
+  )
+  VALUES (
+    p_restaurant_id,
+    v_admin.actor_user_id,
+    'menu_item_archived',
+    v_updated.id
+  );
 
   RETURN jsonb_build_object(
     'id', v_updated.id,
     'isArchived', v_updated.is_archived,
+    'isVisible', v_updated.is_visible,
     'version', v_updated.version
   );
 END;
@@ -2398,7 +2742,13 @@ BEGIN
   INTO v_cat
   FROM public.menu_categories
   WHERE restaurant_id = p_restaurant_id
-    AND id = v_item.category_id;
+    AND id = v_item.category_id
+  FOR SHARE;
+
+  IF v_cat.id IS NULL THEN
+    RAISE EXCEPTION 'Menu category not found'
+      USING ERRCODE = 'P0001', HINT = 'MENU_CATEGORY_NOT_FOUND';
+  END IF;
 
   IF v_cat.is_archived THEN
     RAISE EXCEPTION 'Restore the parent category before restoring this menu item'
@@ -2409,17 +2759,31 @@ BEGIN
   SET
     is_archived = false,
     archived_at = NULL,
+    is_visible = v_item.pre_archive_is_visible,
+    pre_archive_is_visible = NULL,
     version = version + 1
   WHERE restaurant_id = p_restaurant_id
     AND id = p_item_id
   RETURNING * INTO v_updated;
 
-  INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
-  VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_restored');
+  INSERT INTO public.restaurant_staff_audit_logs (
+    restaurant_id,
+    actor_user_id,
+    action,
+    target_menu_item_id
+  )
+  VALUES (
+    p_restaurant_id,
+    v_admin.actor_user_id,
+    'menu_item_restored',
+    v_updated.id
+  );
 
   RETURN jsonb_build_object(
     'id', v_updated.id,
     'isArchived', v_updated.is_archived,
+    'isVisible', v_updated.is_visible,
+    'availabilityStatus', v_updated.availability_status,
     'version', v_updated.version
   );
 END;
@@ -2518,10 +2882,52 @@ BEGIN
   END IF;
 
   IF p_action = 'mark_available' THEN
+    INSERT INTO public.restaurant_staff_audit_logs (
+      restaurant_id,
+      actor_user_id,
+      action,
+      target_menu_item_id,
+      previous_availability_status,
+      new_availability_status
+    )
+    SELECT
+      p_restaurant_id,
+      v_admin.actor_user_id,
+      'menu_item_availability_changed',
+      mi.id,
+      mi.availability_status,
+      'available'
+    FROM public.menu_items AS mi
+    WHERE mi.restaurant_id = p_restaurant_id
+      AND mi.id = ANY(p_item_ids)
+      AND mi.availability_status <> 'available'
+    ORDER BY mi.id;
+
     UPDATE public.menu_items
     SET availability_status = 'available', version = version + 1
     WHERE restaurant_id = p_restaurant_id AND id = ANY(p_item_ids);
   ELSIF p_action = 'mark_unavailable' THEN
+    INSERT INTO public.restaurant_staff_audit_logs (
+      restaurant_id,
+      actor_user_id,
+      action,
+      target_menu_item_id,
+      previous_availability_status,
+      new_availability_status
+    )
+    SELECT
+      p_restaurant_id,
+      v_admin.actor_user_id,
+      'menu_item_availability_changed',
+      mi.id,
+      mi.availability_status,
+      'unavailable'
+    FROM public.menu_items AS mi
+    WHERE mi.restaurant_id = p_restaurant_id
+      AND mi.id = ANY(p_item_ids)
+      AND mi.availability_status <> 'unavailable'
+    ORDER BY mi.id;
+
     UPDATE public.menu_items
     SET availability_status = 'unavailable', version = version + 1
     WHERE restaurant_id = p_restaurant_id AND id = ANY(p_item_ids);
@@ -2531,7 +2937,12 @@ BEGIN
     WHERE restaurant_id = p_restaurant_id AND id = ANY(p_item_ids);
   ELSIF p_action = 'archive' THEN
     UPDATE public.menu_items
-    SET is_archived = true, archived_at = now(), is_visible = false, version = version + 1
+    SET
+      pre_archive_is_visible = is_visible,
+      is_archived = true,
+      archived_at = now(),
+      is_visible = false,
+      version = version + 1
     WHERE restaurant_id = p_restaurant_id AND id = ANY(p_item_ids);
   END IF;
 
@@ -2871,7 +3282,8 @@ BEGIN
   IF v_media.status <> 'reserved' OR v_media.expires_at <= now() THEN
     UPDATE public.menu_item_media
     SET status = CASE WHEN status = 'reserved' AND expires_at <= now() THEN 'expired' ELSE status END
-    WHERE id = v_media.id;
+    WHERE restaurant_id = p_restaurant_id
+      AND id = v_media.id;
     PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
     RAISE EXCEPTION 'Upload reservation expired or invalid'
       USING ERRCODE = 'P0001', HINT = 'UPLOAD_RESERVATION_EXPIRED';
@@ -2919,7 +3331,8 @@ BEGIN
       SET
         status = 'deletion_pending',
         deletion_requested_at = now()
-      WHERE id = v_prev_media.id;
+      WHERE restaurant_id = p_restaurant_id
+        AND id = v_prev_media.id;
       v_prev_id := v_prev_media.id;
       v_prev_path := v_prev_media.object_path;
     END IF;
@@ -2929,7 +3342,8 @@ BEGIN
   SET
     status = 'attached',
     attached_at = now()
-  WHERE id = v_media.id;
+  WHERE restaurant_id = p_restaurant_id
+    AND id = v_media.id;
 
   UPDATE public.menu_items
   SET
@@ -2941,8 +3355,18 @@ BEGIN
 
   PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
 
-  INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
-  VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_media_attached');
+  INSERT INTO public.restaurant_staff_audit_logs (
+    restaurant_id,
+    actor_user_id,
+    action,
+    target_menu_item_id
+  )
+  VALUES (
+    p_restaurant_id,
+    v_admin.actor_user_id,
+    'menu_item_media_attached',
+    v_updated_item.id
+  );
 
   RETURN jsonb_build_object(
     'itemId', v_updated_item.id,
@@ -3015,7 +3439,8 @@ BEGIN
       SET
         status = 'deletion_pending',
         deletion_requested_at = now()
-      WHERE id = v_prev_media.id;
+      WHERE restaurant_id = p_restaurant_id
+        AND id = v_prev_media.id;
       v_prev_path := v_prev_media.object_path;
     END IF;
   END IF;
@@ -3030,8 +3455,18 @@ BEGIN
 
   PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
 
-  INSERT INTO public.restaurant_staff_audit_logs (restaurant_id, actor_user_id, action)
-  VALUES (p_restaurant_id, v_admin.actor_user_id, 'menu_item_media_removed');
+  INSERT INTO public.restaurant_staff_audit_logs (
+    restaurant_id,
+    actor_user_id,
+    action,
+    target_menu_item_id
+  )
+  VALUES (
+    p_restaurant_id,
+    v_admin.actor_user_id,
+    'menu_item_media_removed',
+    v_updated.id
+  );
 
   RETURN jsonb_build_object(
     'itemId', v_updated.id,
@@ -3111,7 +3546,8 @@ BEGIN
     status = p_new_status,
     deleted_at = CASE WHEN p_new_status = 'deleted' THEN now() ELSE deleted_at END,
     failure_reason = CASE WHEN p_new_status = 'failed' THEN left(btrim(COALESCE(p_failure_reason, 'Upload failed')), 200) ELSE NULL END
-  WHERE id = p_media_id;
+  WHERE restaurant_id = p_restaurant_id
+    AND id = p_media_id;
 
   PERFORM public.internal_recompute_menu_storage_quotas(p_restaurant_id);
 
