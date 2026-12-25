@@ -23,6 +23,14 @@ const buildGuestQrUrl = (qrToken) => {
   return `${origin}/q/${encodeURIComponent(qrToken)}`;
 };
 
+const escapeHtml = (value) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 export function TablesQrPage() {
   const { activeRestaurant, activeWorkspace, activeRole, getTenantApiClient } = useAppContext();
   const { sessionEpoch } = useAuth();
@@ -76,6 +84,18 @@ export function TablesQrPage() {
   useEffect(() => {
     loadTables();
   }, [loadTables]);
+
+  useEffect(() => {
+    if (!formOpen && !qrModal) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (qrModal) setQrModal(null);
+        else if (formOpen && !saving) setFormOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [formOpen, qrModal, saving]);
 
   const openCreateModal = () => {
     setEditingTable(null);
@@ -184,15 +204,20 @@ export function TablesQrPage() {
 
   const handlePrintCard = () => {
     if (!qrModal || !qrSvg) return;
-    const win = window.open('', '_blank', 'width=480,height=640');
+    const win = window.open('', '_blank', 'noopener,noreferrer,width=480,height=640');
     if (!win) return;
-    win.document.write(`<!doctype html><html><head><title>Table ${qrModal.table.tableNumber} QR</title>
+    const safeRestName = escapeHtml(restaurant?.name || 'SmartServe');
+    const safeTableNum = escapeHtml(qrModal.table.tableNumber);
+    const safeDisplay = qrModal.table.displayName
+      ? ` &middot; ${escapeHtml(qrModal.table.displayName)}`
+      : '';
+    win.document.write(`<!doctype html><html><head><title>Table ${safeTableNum} QR</title>
       <style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#fff;}
       .card{border:2px solid #18181b;border-radius:20px;padding:32px;text-align:center;max-width:340px;}
       h1{margin:0 0 4px;font-size:22px;}h2{margin:0 0 18px;font-size:15px;color:#57534e;font-weight:600;}
       p{margin:16px 0 0;font-size:12px;color:#57534e;}</style></head>
-      <body><div class="card"><h1>${restaurant?.name || 'SmartServe'}</h1>
-      <h2>Table ${qrModal.table.tableNumber}${qrModal.table.displayName ? ` · ${qrModal.table.displayName}` : ''}</h2>
+      <body><div class="card"><h1>${safeRestName}</h1>
+      <h2>Table ${safeTableNum}${safeDisplay}</h2>
       ${qrSvg}<p>Scan to browse menu, order, or request service</p></div>
       <script>window.onload=function(){window.print();}</script></body></html>`);
     win.document.close();

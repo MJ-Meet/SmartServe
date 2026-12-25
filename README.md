@@ -19,9 +19,9 @@
 <br/>
 
 ![Phase Status](https://img.shields.io/badge/PHASES_1--3-DEPLOYED_HOSTED-00E5FF?style=for-the-badge&labelColor=050816)
-![Phase 4 Branch](https://img.shields.io/badge/PHASE_4-MENU_ENGINE_LOCAL_PASS-8B5CF6?style=for-the-badge&labelColor=050816)
+![Phase 4-7 Branch](https://img.shields.io/badge/PHASES_4--7-LOCAL_PG17_VERIFIED-8B5CF6?style=for-the-badge&labelColor=050816)
 ![PostgreSQL 17](https://img.shields.io/badge/POSTGRESQL-17.12_RLS-2563EB?style=for-the-badge&labelColor=050816)
-![Security Audits](https://img.shields.io/badge/AUDITS-87_HOSTED_%2B_88_M005-00E5FF?style=for-the-badge&labelColor=050816)
+![Security Audits](https://img.shields.io/badge/AUDITS-87_HOSTED_%2B_117_M006-00E5FF?style=for-the-badge&labelColor=050816)
 ![Blender 3D](https://img.shields.io/badge/BLENDER_5.3.1-CYCLES_WEBP-8B5CF6?style=for-the-badge&labelColor=050816)
 
 <br/>
@@ -53,7 +53,7 @@
 
 <br/>
 
-> **Flight Status Readout:** Branch `feat/phase4-menu-management` carries **Phase 4 / 4.1 Menu Management & Private WebP Storage** (`Migration 005` verified locally, **unapplied to hosted**). Hosted project `amwjxkvvnraoynzkyfta` runs immutable **Migrations `001`–`004`** (`Phases 1–3` verified).
+> **Flight Status Readout:** Branch `feat/phase4-menu-management` carries **Phase 4 Menu Management & Private WebP Storage** (`Migration 005`) plus **Phases 5–7 Tables/QR Ordering, Kitchen Display System & Waiter Service Requests** (`Migration 006`, both verified locally on PG 17.12, **unapplied to hosted**). Hosted project `amwjxkvvnraoynzkyfta` runs immutable **Migrations `001`–`004`** (`Phases 1–3` verified).
 
 </div>
 
@@ -90,8 +90,8 @@ SmartServe operates like a unified spacecraft bridge for physical restaurants an
 
 | Schema Horizon | Cumulative Logic | Test Coverage | Media Sanitization |
 | :---: | :---: | :---: | :---: |
-| **`11` Hosted / `20` Local Tables** | **`31` Hosted / `55` Local Functions** | **`35` BE + `34` FE Unit Tests** | **`max 5 MB` · `1200×900` WebP** |
-| *M001–M004 deployed; +9 tables in M005* | *`postgres`-owned, `search_path = ""`* | *Plus `14` integration & `10` DB suites* | *Private `menu-images` · `300s` signed URL* |
+| **`11` Hosted / `27` Local Tables** | **`31` Hosted / `74` Local Functions** | **`46` BE + `38` FE Unit Tests** | **`max 5 MB` · `1200×900` WebP** |
+| *M001–M004 deployed; +9 M005 + 7 M006* | *`postgres`-owned, `search_path = ""`* | *Plus integration & `001`–`006` DB suites* | *Private `menu-images` · `300s` signed URL* |
 
 </div>
 

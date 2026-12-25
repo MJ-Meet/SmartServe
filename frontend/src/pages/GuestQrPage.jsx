@@ -213,6 +213,18 @@ export function GuestQrPage() {
     };
   }, [sessionToken, refreshLiveState]);
 
+  useEffect(() => {
+    if (!selectedItem && !cartOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (selectedItem) setSelectedItem(null);
+        else if (cartOpen && !submittingOrder) setCartOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [selectedItem, cartOpen, submittingOrder]);
+
   const currency = restaurant?.currency || 'INR';
   const taxRate = Number(restaurant?.taxRatePercent || 0);
 
@@ -718,11 +730,16 @@ export function GuestQrPage() {
 
       {/* Dish Customization Modal */}
       {selectedItem && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 sm:items-center sm:p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guest-item-modal-title"
+        >
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-5 sm:rounded-2xl">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="text-base font-bold text-ink">{selectedItem.name}</h2>
+                <h2 id="guest-item-modal-title" className="text-base font-bold text-ink">{selectedItem.name}</h2>
                 {selectedItem.description && (
                   <p className="mt-0.5 text-xs text-ink-secondary">{selectedItem.description}</p>
                 )}
@@ -851,10 +868,15 @@ export function GuestQrPage() {
 
       {/* Cart & Checkout Drawer */}
       {cartOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 sm:items-center sm:p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guest-cart-modal-title"
+        >
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-5 sm:rounded-2xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-ink">Your Order · Table {table?.tableNumber}</h2>
+              <h2 id="guest-cart-modal-title" className="text-base font-bold text-ink">Your Order · Table {table?.tableNumber}</h2>
               <button
                 type="button"
                 onClick={() => setCartOpen(false)}

@@ -4,14 +4,14 @@
 
 # ✦ Database Security &amp; Concurrency Suites
 
-### *Isolated local PostgreSQL 17 verification across Migrations 001–005.*
+### *Isolated local PostgreSQL 17 verification across Migrations 001–006.*
 
 [🏠 Home](../../README.md) · [Architecture](../../docs/architecture.md) · [Database Schema](../../docs/database-schema.md) · [Security](../../docs/security.md)
 
 <br/>
 
 ![Postgres](https://img.shields.io/badge/TARGET-LOCAL_PG_17_ONLY-C85A32?style=for-the-badge&labelColor=1A1714)
-![Audit](https://img.shields.io/badge/M005_AUDIT-88_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
+![Audit](https://img.shields.io/badge/M006_AUDIT-117_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
 ![Concurrency](https://img.shields.io/badge/ISOLATION-RC_·_RR_·_SERIALIZABLE-5A3D2B?style=for-the-badge&labelColor=1A1714)
 
 </div>
@@ -30,7 +30,8 @@
 | `002` | [`002_post_migration_audit.sql`](../verification/002_post_migration_audit.sql) | [`002_onboarding_security.sql`](002_onboarding_security.sql) | [`002_onboarding_concurrency.test.mjs`](002_onboarding_concurrency.test.mjs) |
 | `003` | [`003_post_migration_audit.sql`](../verification/003_post_migration_audit.sql) | [`003_staff_security.sql`](003_staff_security.sql) | [`003_concurrency.test.mjs`](003_concurrency.test.mjs) |
 | `004` | [`004_post_migration_audit.sql`](../verification/004_post_migration_audit.sql) *(87 checks)* | [`004_dashboard_and_settings_security.sql`](004_dashboard_and_settings_security.sql) | [`004_settings_concurrency.test.mjs`](004_settings_concurrency.test.mjs) |
-| `005` | [`005_post_migration_audit.sql`](../verification/005_post_migration_audit.sql) *(88 cumulative checks across 55 functions)* | [`005_menu_and_storage_security.sql`](005_menu_and_storage_security.sql) · [`005_audit_negative.test.mjs`](005_audit_negative.test.mjs) | [`005_menu_concurrency.test.mjs`](005_menu_concurrency.test.mjs) |
+| `005` | [`005_post_migration_audit.sql`](../verification/005_post_migration_audit.sql) *(89 cumulative checks across 55 functions)* | [`005_menu_and_storage_security.sql`](005_menu_and_storage_security.sql) · [`005_audit_negative.test.mjs`](005_audit_negative.test.mjs) | [`005_menu_concurrency.test.mjs`](005_menu_concurrency.test.mjs) |
+| `006` | [`006_post_migration_audit.sql`](../verification/006_post_migration_audit.sql) *(117 cumulative checks across 27 tables &amp; 74 functions)* | [`006_tables_orders_kds_waiter_security.sql`](006_tables_orders_kds_waiter_security.sql) | [`006_orders_concurrency.test.mjs`](006_orders_concurrency.test.mjs) |
 
 ---
 

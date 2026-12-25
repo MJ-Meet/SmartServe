@@ -10,7 +10,7 @@
 
 <br/>
 
-![Phase](https://img.shields.io/badge/PHASE_3-ACCEPTED-C85A32?style=for-the-badge&labelColor=1A1714)
+![Phase](https://img.shields.io/badge/PHASES_1--3_HOSTED-PHASES_4--7_LOCAL-C85A32?style=for-the-badge&labelColor=1A1714)
 ![Stack](https://img.shields.io/badge/REACT_18_+_EXPRESS-ESM-D4A86A?style=for-the-badge&labelColor=1A1714)
 ![Data](https://img.shields.io/badge/SUPABASE-POSTGRESQL_17_+_RLS-5A3D2B?style=for-the-badge&labelColor=1A1714)
 
@@ -30,7 +30,7 @@ flowchart LR
     A -. "auth.uid()" .-> P
 ```
 
-> **RLS-First Request Isolation:** Standard REST routes forward each caller's verified JWT inside a stateless per-request Supabase client (`createUserScopedClient`). Every normal tenant table query and user RPC runs inside PostgreSQL as `auth.uid()`, while the project-wide `SUPABASE_SECRET_KEY` (`createMediaPublisherClient()`) is isolated strictly inside `menuMedia.service.js` for verified Storage publication and cleanup after RBAC and `sharp` sanitization.
+> **RLS-First Request Isolation:** Standard REST routes forward each caller's verified JWT inside a stateless per-request Supabase client (`createUserScopedClient`). Every normal tenant table query and user RPC runs inside PostgreSQL as `auth.uid()`. Project-wide `SUPABASE_SECRET_KEY` is strictly isolated into two purpose-built factories in `backend/src/config/supabase.js`: `createMediaPublisherClient()` (only in `menuMedia.service.js` for verified Storage publication/cleanup) and `createGuestGatewayClient()` (only in `guestQr.service.js` and `sockets/index.js` for rate-limited `service_role`-only `public.guest_*` RPCs).
 
 ---
 
@@ -69,9 +69,9 @@ flowchart LR
 </table>
 
 ### 🗄️ Database (`supabase/`)
-- **`migrations/`** — Four applied, immutable, SHA-256 pinned PostgreSQL migrations (`20261209095000` through `20261214100000`) hosted on project `amwjxkvvnraoynzkyfta` (PostgreSQL `17.12`).
-- **`verification/`** — Read-only catalog audit suites (`001`–`004_post_migration_audit.sql`; `87/87 PASS` on current schema).
-- **`tests/`** — Transactional RLS security suites + multi-connection concurrency runners (`READ COMMITTED`, `REPEATABLE READ`, `SERIALIZABLE`).
+- **`migrations/`** — Four applied, immutable hosted migrations (`001`–`004`) plus two locally verified pending forward migrations (`005` Menu/Storage and `006` Tables/QR/Orders/KDS/Waiter; `27` tables, `74` cumulative functions).
+- **`verification/`** — Read-only catalog audit suites (`001`–`006_post_migration_audit.sql`; `117/117 PASS` on cumulative M006 local schema).
+- **`tests/`** — Transactional RLS security suites + multi-connection concurrency runners (`001`–`006`).
 
 ---
 

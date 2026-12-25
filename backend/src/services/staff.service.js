@@ -1,4 +1,5 @@
 import { AppError } from '../utils/AppError.js';
+import { evictRestaurantMemberSockets } from '../sockets/index.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -147,6 +148,10 @@ export const updateRestaurantMemberRole = async ({
   });
 
   if (error) throw error;
+  const targetUserId = data?.userId || data?.user_id || data?.member?.userId || null;
+  if (targetUserId) {
+    evictRestaurantMemberSockets(restaurantId, targetUserId, 'MEMBER_ROLE_CHANGED');
+  }
   return data;
 };
 
@@ -159,6 +164,10 @@ export const revokeRestaurantMember = async ({ supabase, restaurantId, membershi
   });
 
   if (error) throw error;
+  const targetUserId = data?.userId || data?.user_id || data?.member?.userId || null;
+  if (targetUserId) {
+    evictRestaurantMemberSockets(restaurantId, targetUserId, 'MEMBERSHIP_REVOKED');
+  }
   return data;
 };
 

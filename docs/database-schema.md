@@ -11,8 +11,8 @@
 <br/>
 
 ![Postgres](https://img.shields.io/badge/POSTGRESQL-17.12-C85A32?style=for-the-badge&labelColor=1A1714)
-![Inventory](https://img.shields.io/badge/11_TABLES_·_31_FUNCS-4_POLICIES-D4A86A?style=for-the-badge&labelColor=1A1714)
-![Audit](https://img.shields.io/badge/HOSTED_AUDIT-87_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
+![Inventory](https://img.shields.io/badge/11_HOSTED_/_27_LOCAL_TABLES-74_FUNCS-D4A86A?style=for-the-badge&labelColor=1A1714)
+![Audit](https://img.shields.io/badge/LOCAL_M006_AUDIT-117_PASS_/_0_FAIL-2E6F40?style=for-the-badge&labelColor=1A1714)
 
 </div>
 
@@ -45,6 +45,8 @@ erDiagram
 | `002` | [`20261210103000_onboarding_quotas_idempotency.sql`](../supabase/migrations/20261210103000_onboarding_quotas_idempotency.sql) | Hardened 16-arg `onboard_restaurant_owner`, creation quotas, ledger &amp; idempotency keys | ✅ Applied |
 | `003` | [`20261213120000_staff_invitations_and_permissions.sql`](../supabase/migrations/20261213120000_staff_invitations_and_permissions.sql) | Staff invitations, hierarchy RPCs, staff audit logs, revokes direct `restaurant_members` writes | ✅ Applied |
 | `004` | [`20261214100000_owner_dashboard_and_settings.sql`](../supabase/migrations/20261214100000_owner_dashboard_and_settings.sql) | `settings_version`, owner dashboard &amp; settings RPCs, revokes direct `restaurants` writes | ✅ Applied |
+| `005` | [`20261215100000_menu_management_and_storage.sql`](../supabase/migrations/20261215100000_menu_management_and_storage.sql) | 9 menu &amp; storage tables, `menu-images` bucket, 26 menu/media RPCs (`+24` new) | ⏳ Pending Hosted |
+| `006` | [`20261221120000_tables_qr_orders_kds_service_requests.sql`](../supabase/migrations/20261221120000_tables_qr_orders_kds_service_requests.sql) | 7 tables (`restaurant_tables`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests`, `service_request_history`) + 19 hardened functions (cumulative `27` tables / `74` functions) | ⏳ Pending Hosted |
 
 ---
 

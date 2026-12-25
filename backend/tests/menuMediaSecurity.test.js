@@ -60,8 +60,13 @@ test.after(async () => {
   if (mock) await mock.close();
 });
 
-test('Issue B Static Hygiene: SUPABASE_SECRET_KEY & createMediaPublisherClient stay strictly scoped to backend media config/service', () => {
-  const forbiddenTokens = ['SUPABASE_SECRET_KEY', 'supabaseSecretKey', 'createMediaPublisherClient'];
+test('Issue B Static Hygiene: SUPABASE_SECRET_KEY, createMediaPublisherClient & createGuestGatewayClient stay strictly scoped', () => {
+  const forbiddenTokens = [
+    'SUPABASE_SECRET_KEY',
+    'supabaseSecretKey',
+    'createMediaPublisherClient',
+    'createGuestGatewayClient',
+  ];
 
   const frontendSrcFiles = walkFiles(path.join(repoRoot, 'frontend', 'src'));
   for (const file of frontendSrcFiles) {
@@ -75,23 +80,35 @@ test('Issue B Static Hygiene: SUPABASE_SECRET_KEY & createMediaPublisherClient s
     }
   }
 
-  const allowedBackendFiles = new Set([
+  const allowedMediaFiles = new Set([
     path.normalize(path.join(repoRoot, 'backend', 'src', 'config', 'env.js')),
     path.normalize(path.join(repoRoot, 'backend', 'src', 'config', 'supabase.js')),
     path.normalize(path.join(repoRoot, 'backend', 'src', 'services', 'menuMedia.service.js')),
+  ]);
+
+  const allowedGuestGatewayFiles = new Set([
+    path.normalize(path.join(repoRoot, 'backend', 'src', 'config', 'supabase.js')),
+    path.normalize(path.join(repoRoot, 'backend', 'src', 'services', 'guestQr.service.js')),
+    path.normalize(path.join(repoRoot, 'backend', 'src', 'sockets', 'index.js')),
   ]);
 
   const backendSrcFiles = walkFiles(path.join(repoRoot, 'backend', 'src'));
   for (const file of backendSrcFiles) {
     const normalized = path.normalize(file);
     const content = fs.readFileSync(file, 'utf8');
-    for (const token of forbiddenTokens) {
+    for (const token of ['SUPABASE_SECRET_KEY', 'supabaseSecretKey', 'createMediaPublisherClient']) {
       if (content.includes(token)) {
         assert.ok(
-          allowedBackendFiles.has(normalized),
+          allowedMediaFiles.has(normalized),
           `Unexpected reference to ${token} in ${path.relative(repoRoot, file)}`
         );
       }
+    }
+    if (content.includes('createGuestGatewayClient')) {
+      assert.ok(
+        allowedGuestGatewayFiles.has(normalized),
+        `Unexpected reference to createGuestGatewayClient in ${path.relative(repoRoot, file)}`
+      );
     }
   }
 });

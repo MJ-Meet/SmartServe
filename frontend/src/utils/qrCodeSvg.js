@@ -266,15 +266,17 @@ export const generateQrMatrix = (text) => {
     upward = !upward;
   }
 
-  // Write format info
+  // Write format info per ISO/IEC 18004 Figure 25 (MSB bit 14 -> LSB bit 0)
   const fmt = computeFormatBits(mask);
-  for (let i = 0; i <= 5; i += 1) setFunc(8, i, (fmt >>> i) & 1);
-  setFunc(8, 7, (fmt >>> 6) & 1);
+  // Copy 1: around top-left finder
+  for (let i = 0; i <= 5; i += 1) setFunc(8, i, (fmt >>> (14 - i)) & 1);
+  setFunc(8, 7, (fmt >>> 8) & 1);
   setFunc(8, 8, (fmt >>> 7) & 1);
-  setFunc(7, 8, (fmt >>> 8) & 1);
-  for (let i = 9; i < 15; i += 1) setFunc(14 - i, 8, (fmt >>> i) & 1);
-  for (let i = 0; i < 8; i += 1) setFunc(size - 1 - i, 8, (fmt >>> i) & 1);
-  for (let i = 8; i < 15; i += 1) setFunc(8, size - 15 + i, (fmt >>> i) & 1);
+  setFunc(7, 8, (fmt >>> 6) & 1);
+  for (let row = 0; row <= 5; row += 1) setFunc(row, 8, (fmt >>> row) & 1);
+  // Copy 2: bottom-left vertical (bits 14..8) + top-right horizontal (bits 7..0)
+  for (let i = 0; i < 7; i += 1) setFunc(size - 1 - i, 8, (fmt >>> (14 - i)) & 1);
+  for (let i = 0; i < 8; i += 1) setFunc(8, size - 8 + i, (fmt >>> (7 - i)) & 1);
 
   return { size, modules };
 };
