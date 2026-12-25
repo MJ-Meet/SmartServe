@@ -16,6 +16,9 @@ import {
   updateRestaurantSettingsHandler,
 } from '../controllers/dashboard.controller.js';
 import menuRoutes from './menu.routes.js';
+import analyticsRoutes from './analytics.routes.js';
+import billingRoutes from './billing.routes.js';
+import inventoryRoutes from './inventory.routes.js';
 import {
   createInvitationHandler,
   getTeamHandler,
@@ -40,6 +43,7 @@ import {
 const router = Router();
 const STAFF_ADMIN_ROLES = Object.freeze(['owner', 'manager']);
 const FLOOR_ROLES = Object.freeze(['owner', 'manager', 'waiter']);
+const KITCHEN_OPS_ROLES = Object.freeze(['owner', 'manager', 'kitchen']);
 const OWNER_ONLY_ROLES = Object.freeze(['owner']);
 
 // First-time onboarding requires requireAuth ONLY (not requireActiveProfile) so
@@ -201,6 +205,33 @@ router.post(
   requireActiveProfile,
   requireRestaurantRole(FLOOR_ROLES),
   updateServiceRequestStatusHandler
+);
+
+// Phase 8 Billing, Invoicing & Payment Management (Owner, Manager, Waiter — Kitchen denied 403)
+router.use(
+  '/billing',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(FLOOR_ROLES),
+  billingRoutes
+);
+
+// Phase 9 Inventory & Recipe Management (Owner, Manager, Kitchen — Waiter denied 403)
+router.use(
+  '/inventory',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(KITCHEN_OPS_ROLES),
+  inventoryRoutes
+);
+
+// Phase 10 Advanced Analytics & Reporting (Owner & Manager ONLY — kitchen/waiter denied 403)
+router.use(
+  '/analytics',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  analyticsRoutes
 );
 
 export default router;

@@ -79,6 +79,18 @@ const WaiterRequestsPage = lazy(() =>
 const GuestQrPage = lazy(() =>
   import('./pages/GuestQrPage').then((m) => ({ default: m.GuestQrPage }))
 );
+const AnalyticsDashboardPage = lazy(() =>
+  import('./pages/AnalyticsDashboardPage').then((m) => ({ default: m.AnalyticsDashboardPage }))
+);
+const ReportsPage = lazy(() =>
+  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage }))
+);
+const BillingPage = lazy(() =>
+  import('./pages/BillingPage').then((m) => ({ default: m.BillingPage }))
+);
+const InventoryPage = lazy(() =>
+  import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage }))
+);
 
 function AuthWithTenantCleanup({ children }) {
   const { clearWorkspace } = useAppContext();
@@ -154,6 +166,10 @@ const router = createBrowserRouter(
           <Route path="orders" element={<KitchenDisplayPage />} />
           <Route path="kitchen" element={<KitchenDisplayPage />} />
           <Route path="waiter" element={<WaiterRequestsPage />} />
+          <Route path="billing" element={<BillingPage />} />
+          <Route path="inventory" element={<InventoryPage />} />
+          <Route path="analytics" element={<AnalyticsDashboardPage />} />
+          <Route path="reports" element={<ReportsPage />} />
           <Route path="settings" element={<RestaurantSettingsPage />} />
         </Route>
       </Route>

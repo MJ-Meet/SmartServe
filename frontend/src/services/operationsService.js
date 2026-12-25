@@ -138,4 +138,11 @@ export const guestQrService = {
     });
     return res.data?.data?.serviceRequests || [];
   },
+  getBills: async (sessionToken, signal) => {
+    const res = await guestApiClient.get('/public/qr/bills', {
+      headers: { 'X-Guest-Session-Token': sessionToken },
+      signal,
+    });
+    return res.data?.data?.bills || [];
+  },
 };

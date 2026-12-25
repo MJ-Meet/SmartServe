@@ -1,6 +1,10 @@
 import { createGuestGatewayClient } from '../config/supabase.js';
 import { createGuestMenuImageUrls } from './menuMedia.service.js';
-import { emitOrderCreated, emitServiceRequestCreated } from '../sockets/index.js';
+import {
+  emitOrderCreated,
+  emitPaymentUpdated,
+  emitServiceRequestCreated,
+} from '../sockets/index.js';
 
 const hydrateGuestMenuImages = async (menuPayload) => {
   const restaurantId = menuPayload?.restaurant?.id;
@@ -93,5 +97,44 @@ export const listGuestSessionServiceRequests = async (sessionToken) => {
     p_session_token: sessionToken,
   });
   if (error) throw error;
+  return data;
+};
+
+export const getGuestSessionBills = async (sessionToken) => {
+  const gateway = createGuestGatewayClient();
+  const { data, error } = await gateway.rpc('guest_get_session_bills', {
+    p_session_token: sessionToken,
+  });
+  if (error) throw error;
+  return data;
+};
+
+export const processPaymentWebhookEvent = async ({
+  provider,
+  providerEventId,
+  providerReference,
+  status,
+  amount,
+  currency,
+  failureReason,
+}) => {
+  const gateway = createGuestGatewayClient();
+  const { data, error } = await gateway.rpc('process_payment_webhook_event', {
+    p_provider: provider,
+    p_provider_event_id: providerEventId,
+    p_provider_reference: providerReference,
+    p_status: status,
+    p_amount: amount,
+    p_currency: currency,
+    p_failure_reason: failureReason,
+  });
+  if (error) throw error;
+
+  if (data?.bill && data.replayed !== true && data.bill.restaurantId) {
+    emitPaymentUpdated(data.bill.restaurantId, {
+      bill: data.bill,
+      payment: data.payment || null,
+    });
+  }
   return data;
 };

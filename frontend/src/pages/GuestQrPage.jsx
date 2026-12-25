@@ -83,8 +83,9 @@ export function GuestQrPage() {
   const [orderError, setOrderError] = useState('');
   const [orderSuccess, setOrderSuccess] = useState('');
 
-  // Live orders & service requests
+  // Live orders, bills & service requests
   const [orders, setOrders] = useState([]);
+  const [bills, setBills] = useState([]);
   const [serviceRequests, setServiceRequests] = useState([]);
   const [customReqMsg, setCustomReqMsg] = useState('');
   const [reqBusy, setReqBusy] = useState(false);
@@ -96,12 +97,14 @@ export function GuestQrPage() {
   const refreshLiveState = useCallback(async (tok) => {
     if (!tok) return;
     try {
-      const [ordList, reqList] = await Promise.all([
+      const [ordList, reqList, billList] = await Promise.all([
         guestQrService.listOrders(tok),
         guestQrService.listServiceRequests(tok),
+        guestQrService.getBills(tok).catch(() => []),
       ]);
       setOrders(ordList);
       setServiceRequests(reqList);
+      setBills(billList);
     } catch {
       // Silent refresh error; next tick will retry
     }
@@ -195,7 +198,13 @@ export function GuestQrPage() {
     const sock = createRealtimeSocket({
       authPayload: { guestSessionToken: sessionToken },
       onEvent: (eventName) => {
-        if (eventName === 'order:status_updated' || eventName === 'service_request:updated') {
+        if (
+          eventName === 'order:status_updated' ||
+          eventName === 'service_request:updated' ||
+          eventName === 'bill:created' ||
+          eventName === 'bill:updated' ||
+          eventName === 'payment:updated'
+        ) {
           refreshLiveState(sessionToken);
         } else if (eventName === 'session:revoked') {
           setFatalError('Your table session ended. Please scan the table QR code again.');
@@ -428,6 +437,15 @@ export function GuestQrPage() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('bill')}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 ${
+                activeTab === 'bill' ? 'bg-white text-ink shadow-sm' : 'text-ink-secondary'
+              }`}
+            >
+              <Receipt className="h-3.5 w-3.5" /> Bill
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('service')}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 ${
                 activeTab === 'service' ? 'bg-white text-ink shadow-sm' : 'text-ink-secondary'
@@ -624,7 +642,85 @@ export function GuestQrPage() {
           </div>
         )}
 
-        {/* TAB 3: SERVICE REQUESTS */}
+        {/* TAB 3: BILL & RECEIPT */}
+        {activeTab === 'bill' && (
+          <div className="space-y-3">
+            {bills.length === 0 ? (
+              <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center">
+                <Receipt className="mx-auto h-8 w-8 text-ink-muted" />
+                <p className="mt-2 text-sm font-medium text-ink">No invoice issued yet</p>
+                <p className="mt-1 text-xs text-ink-secondary">
+                  When you are ready to settle, tap “Request Bill” under Service and our staff will issue your table bill here.
+                </p>
+              </div>
+            ) : (
+              bills.map((b) => (
+                <div key={b.id} className="rounded-2xl border border-stone-200 bg-white p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-bold text-brand">{b.billNumber}</p>
+                      <p className="text-[11px] text-ink-muted">
+                        Issued {b.issuedAt ? new Date(b.issuedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                      </p>
+                    </div>
+                    <span className="rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-semibold capitalize text-ink">
+                      {String(b.status || '').replace('_', ' ')}
+                    </span>
+                  </div>
+                  <ul className="mt-3 divide-y divide-stone-100 text-xs">
+                    {(b.items || []).map((it) => (
+                      <li key={it.id} className="flex justify-between py-1.5">
+                        <span>
+                          <strong>{it.quantity}×</strong> {it.itemName}
+                          {it.variantLabel ? ` (${it.variantLabel})` : ''}
+                        </span>
+                        <span className="font-medium">
+                          {formatMenuMoney(it.lineTotal, b.currency)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mt-3 space-y-1 border-t border-stone-100 pt-2 text-xs">
+                    <div className="flex justify-between text-ink-secondary">
+                      <span>Subtotal</span>
+                      <span>{formatMenuMoney(b.subtotalAmount, b.currency)}</span>
+                    </div>
+                    {Number(b.discountAmount) > 0 && (
+                      <div className="flex justify-between text-emerald-700">
+                        <span>Discount</span>
+                        <span>-{formatMenuMoney(b.discountAmount, b.currency)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-ink-secondary">
+                      <span>Tax ({b.taxRatePercent}%)</span>
+                      <span>{formatMenuMoney(b.taxAmount, b.currency)}</span>
+                    </div>
+                    {Number(b.serviceChargeAmount) > 0 && (
+                      <div className="flex justify-between text-ink-secondary">
+                        <span>Service Charge ({b.serviceChargePercent}%)</span>
+                        <span>{formatMenuMoney(b.serviceChargeAmount, b.currency)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between pt-1 text-sm font-bold text-ink">
+                      <span>Total</span>
+                      <span>{formatMenuMoney(b.totalAmount, b.currency)}</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Verified Paid</span>
+                      <span>{formatMenuMoney(b.amountPaid, b.currency)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold text-amber-800">
+                      <span>Balance Due</span>
+                      <span>{formatMenuMoney(b.balanceDue, b.currency)}</span>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: SERVICE REQUESTS */}
         {activeTab === 'service' && (
           <div className="space-y-4">
             <div className="rounded-2xl border border-stone-200 bg-white p-4">

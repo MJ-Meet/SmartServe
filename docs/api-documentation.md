@@ -127,6 +127,19 @@
 | `POST /api/public/qr/service-requests` | `X-Guest-Session-Token` | `guest_create_service_request` (30s cooldown, max 5 open) |
 | `GET /api/public/qr/service-requests` | `X-Guest-Session-Token` | `guest_list_session_service_requests` |
 
+### Phase 10 — Advanced Analytics &amp; Reports (`owner`, `manager` ONLY · Pending Migration 007)
+| Method &amp; Path | RPC / Purpose |
+| --- | --- |
+| `GET /api/restaurants/analytics/overview` | `get_analytics_overview` (KPIs, period comparison, daily trend, peak hours, top 5 dishes) |
+| `GET /api/restaurants/analytics/sales` | `get_analytics_sales` (daily/weekly/monthly order sales &amp; tax) |
+| `GET /api/restaurants/analytics/orders` | `get_analytics_orders` (status funnel, hourly/DOW breakdown, avg/median prep time) |
+| `GET /api/restaurants/analytics/menu` | `get_analytics_menu` (snapshot-based item, category, and variant performance) |
+| `GET /api/restaurants/analytics/sessions` | `get_analytics_sessions_and_service` (anonymous QR sessions, table utilization, service requests) |
+| `GET /api/restaurants/analytics/payments` | Honest `{ available: false, reason: 'PHASE_8_PENDING' }` until Phase 8 Billing is built |
+| `GET /api/restaurants/analytics/inventory` | Honest `{ available: false, reason: 'PHASE_9_PENDING' }` until Phase 9 Inventory is built |
+| `GET /api/restaurants/analytics/reports/orders` | `get_report_orders_page` (paginated, sorted, filtered orders report + summary totals) |
+| `GET /api/restaurants/analytics/reports/{sales\|orders\|menu}/export.csv` | Formula-injection-safe RFC-4180 CSV export matching active filters |
+
 ---
 
 ## ✦ Endpoint Deep-Dives
@@ -256,6 +269,21 @@ All staff endpoints run via `req.supabase` under PostgreSQL RLS with zero servic
   - `GET/POST /api/restaurants/menu/categories` · `PATCH /api/restaurants/menu/categories/:categoryId` · `POST /api/restaurants/menu/categories/reorder` · `POST .../archive` · `POST .../restore`
   - `GET/POST /api/restaurants/menu/items` · `GET/PATCH /api/restaurants/menu/items/:itemId` · `PATCH .../availability` · `POST .../archive` · `POST .../restore` · `POST /api/restaurants/menu/items/bulk`
   - `POST/DELETE /api/restaurants/menu/items/:itemId/image` (`multipart/form-data` field `image`, max `5 MB`, validated &amp; re-encoded to WebP `max 1200×900` via `sharp`, stored at `<restaurant_id>/<item_id>/<media_id>.webp` in private `menu-images` bucket via isolated `SUPABASE_SECRET_KEY` `createMediaPublisherClient()`, read back to verify stored SHA-256 digest before `p_verified_sha256` commit via `service_role`-gated lifecycle RPCs; signed `300s` read URLs issued via user-scoped `req.supabase`)
+- **Phase 8 Billing, Invoicing &amp; Payment APIs (`backend/src/routes/billing.routes.js`, Owner/Manager/Waiter RBAC via `X-Restaurant-Id`; Kitchen denied `403`):**
+  - `GET /api/restaurants/billing/unbilled-sessions` — Active dining sessions with eligible unbilled orders
+  - `GET /api/restaurants/billing/bills` (`?status=`) &amp; `POST /api/restaurants/billing/bills` (idempotent bill generation; discounts/service charges restricted to Owner/Manager)
+  - `GET /api/restaurants/billing/bills/:billId` — Full invoice detail (bill, line items, payments, refunds)
+  - `POST /api/restaurants/billing/bills/:billId/cancel` (Owner/Manager only; requires `expectedVersion` and `reason`)
+  - `POST /api/restaurants/billing/bills/:billId/payments/manual` (`cash` or `card_manual`; partial/full settlement; rejects overpayment `409 OVERPAYMENT_NOT_ALLOWED`)
+  - `POST /api/restaurants/billing/bills/:billId/payments/online` (`upi`, `card_online`, `wallet`; initiates pending payment intent awaiting signed webhook confirmation)
+  - `POST /api/restaurants/billing/refunds` (Owner/Manager only; idempotent partial/full refund with over-refund protection)
+  - `GET /api/public/qr/bills` (Guest QR session token via `X-Guest-Session-Token`; read-only itemized bill &amp; verified payment status)
+  - `POST /api/public/payments/webhook/:provider` (HMAC-SHA256 `X-Payment-Signature` verified via `crypto.timingSafeEqual` against `PAYMENT_WEBHOOK_SECRET`; idempotent replay protection via `payment_events`)
+- **Phase 9 Inventory &amp; Recipe Management APIs (`backend/src/routes/inventory.routes.js`, Owner/Manager/Kitchen read; Owner/Manager write; Waiter denied `403`):**
+  - `GET /api/restaurants/inventory/summary` (Owner/Manager only — total items, low-stock/out-of-stock alerts, inventory valuation, 7-day consumption, recent movements)
+  - `GET/POST /api/restaurants/inventory/items` · `PATCH /api/restaurants/inventory/items/:itemId` · `POST /api/restaurants/inventory/items/:itemId/archive`
+  - `GET /api/restaurants/inventory/movements` · `POST /api/restaurants/inventory/items/:itemId/movements` (idempotent `restock`, `wastage`, `spoilage`, `manual_adjustment`, `correction` with mandatory reason)
+  - `GET/PUT /api/restaurants/inventory/recipes/:menuItemId` (recipe ingredients with unit-family validation and live availability check; automatic order stock deduction on `placed → accepted` and reversal on `accepted/preparing → cancelled`)
 - **Planned Operational APIs (Phases 5–13):**
   - **Phase 5 (Tables &amp; QR):** `/api/tables`, `/api/public/qr/:qrToken`
   - **Phases 6–9 (Orders &amp; Service):** `POST /api/public/qr/orders`, `/api/orders/kitchen`, `/api/public/qr/service-requests`

@@ -222,6 +222,56 @@ const P0001_HINT_MAP = Object.freeze({
     code: 'STORAGE_QUOTA_EXCEEDED',
     message: 'Menu image upload or storage quota exceeded. Try again later or remove unused images.',
   },
+  NO_UNBILLED_ORDERS: {
+    statusCode: 409,
+    code: 'NO_UNBILLED_ORDERS',
+    message: 'This dining session has no eligible unbilled orders to invoice.',
+  },
+  BILL_CANNOT_CANCEL: {
+    statusCode: 409,
+    code: 'BILL_CANNOT_CANCEL',
+    message: 'Only issued bills with zero payments can be cancelled.',
+  },
+  BILL_NOT_PAYABLE: {
+    statusCode: 409,
+    code: 'BILL_NOT_PAYABLE',
+    message: 'This bill is not in a payable state.',
+  },
+  OVERPAYMENT_NOT_ALLOWED: {
+    statusCode: 409,
+    code: 'OVERPAYMENT_NOT_ALLOWED',
+    message: 'Payment amount exceeds the remaining balance due on this bill.',
+  },
+  PAYMENT_NOT_REFUNDABLE: {
+    statusCode: 409,
+    code: 'PAYMENT_NOT_REFUNDABLE',
+    message: 'Only succeeded payments can be refunded.',
+  },
+  REFUND_EXCEEDS_BALANCE: {
+    statusCode: 409,
+    code: 'REFUND_EXCEEDS_BALANCE',
+    message: 'Refund amount exceeds the remaining refundable amount for this payment.',
+  },
+  WEBHOOK_AMOUNT_MISMATCH: {
+    statusCode: 409,
+    code: 'WEBHOOK_AMOUNT_MISMATCH',
+    message: 'Webhook payment amount or currency does not match the initiated payment.',
+  },
+  INSUFFICIENT_INVENTORY_STOCK: {
+    statusCode: 409,
+    code: 'INSUFFICIENT_INVENTORY_STOCK',
+    message: 'Insufficient ingredient stock to complete this operation.',
+  },
+  INVENTORY_ITEM_IN_USE: {
+    statusCode: 409,
+    code: 'INVENTORY_ITEM_IN_USE',
+    message: 'Remove this ingredient from active menu recipes before archiving it.',
+  },
+  INVENTORY_ITEM_ARCHIVED: {
+    statusCode: 409,
+    code: 'INVENTORY_ITEM_ARCHIVED',
+    message: 'Cannot modify stock or link recipes for an archived inventory item.',
+  },
 });
 
 const FORBIDDEN_HINT_MAP = Object.freeze({
@@ -513,6 +563,91 @@ const VALIDATION_22023_HINT_MAP = Object.freeze({
     code: 'INVALID_ASSIGNEE',
     message: 'Assigned staff member must be an active waiter, manager, or owner of this restaurant.',
   },
+  INVALID_DATE_RANGE: {
+    statusCode: 400,
+    code: 'INVALID_DATE_RANGE',
+    message: 'Please provide a valid YYYY-MM-DD date range.',
+  },
+  DATE_RANGE_TOO_LARGE: {
+    statusCode: 400,
+    code: 'DATE_RANGE_TOO_LARGE',
+    message: 'Analytics date range cannot exceed 366 days.',
+  },
+  INVALID_COMPARE_MODE: {
+    statusCode: 400,
+    code: 'INVALID_COMPARE_MODE',
+    message: 'Unsupported comparison period mode.',
+  },
+  INVALID_GRANULARITY: {
+    statusCode: 400,
+    code: 'INVALID_GRANULARITY',
+    message: 'Granularity must be day, week, or month.',
+  },
+  INVALID_DISCOUNT: {
+    statusCode: 400,
+    code: 'INVALID_DISCOUNT',
+    message: 'Discount amount cannot be negative.',
+  },
+  DISCOUNT_EXCEEDS_SUBTOTAL: {
+    statusCode: 400,
+    code: 'DISCOUNT_EXCEEDS_SUBTOTAL',
+    message: 'Discount amount cannot exceed the bill subtotal.',
+  },
+  INVALID_SERVICE_CHARGE: {
+    statusCode: 400,
+    code: 'INVALID_SERVICE_CHARGE',
+    message: 'Service charge percentage must be between 0 and 30.',
+  },
+  INVALID_PAYMENT_METHOD: {
+    statusCode: 400,
+    code: 'INVALID_PAYMENT_METHOD',
+    message: 'The selected payment method is not permitted for this operation.',
+  },
+  INVALID_PAYMENT_AMOUNT: {
+    statusCode: 400,
+    code: 'INVALID_PAYMENT_AMOUNT',
+    message: 'Payment amount must be greater than zero.',
+  },
+  INVALID_REFUND_INPUT: {
+    statusCode: 400,
+    code: 'INVALID_REFUND_INPUT',
+    message: 'A positive refund amount and non-empty reason are required.',
+  },
+  INVALID_INVENTORY_NAME: {
+    statusCode: 400,
+    code: 'INVALID_INVENTORY_NAME',
+    message: 'Inventory item name must be between 1 and 120 characters.',
+  },
+  INVALID_INVENTORY_UNIT: {
+    statusCode: 400,
+    code: 'INVALID_INVENTORY_UNIT',
+    message: 'Unsupported measurement unit. Use kg, g, l, ml, pcs, or unit.',
+  },
+  INCOMPATIBLE_INVENTORY_UNIT: {
+    statusCode: 400,
+    code: 'INCOMPATIBLE_INVENTORY_UNIT',
+    message: 'Recipe unit is not compatible with the ingredient stock unit.',
+  },
+  INVALID_INVENTORY_QUANTITY: {
+    statusCode: 400,
+    code: 'INVALID_INVENTORY_QUANTITY',
+    message: 'Inventory quantity, minimum stock, or cost value is invalid.',
+  },
+  INVALID_MOVEMENT_TYPE: {
+    statusCode: 400,
+    code: 'INVALID_MOVEMENT_TYPE',
+    message: 'Unsupported stock movement type.',
+  },
+  MOVEMENT_REASON_REQUIRED: {
+    statusCode: 400,
+    code: 'MOVEMENT_REASON_REQUIRED',
+    message: 'A clear reason (2-250 characters) is required for every stock adjustment.',
+  },
+  INVALID_RECIPE_PAYLOAD: {
+    statusCode: 400,
+    code: 'INVALID_RECIPE_PAYLOAD',
+    message: 'Recipe ingredients payload is invalid.',
+  },
 });
 
 const sanitizeLogText = (raw) =>
@@ -580,6 +715,14 @@ const mapPostgresError = (err) => {
           statusCode: 409,
           code: 'TABLE_NUMBER_DUPLICATE',
           message: 'A table with this number already exists in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'DUPLICATE_INVENTORY_ITEM') {
+        return {
+          statusCode: 409,
+          code: 'DUPLICATE_INVENTORY_ITEM',
+          message: 'An active inventory item with this name already exists.',
           details: null,
         };
       }
@@ -673,6 +816,22 @@ const mapPostgresError = (err) => {
           details: null,
         };
       }
+      if (hint === 'BILL_VERSION_CONFLICT') {
+        return {
+          statusCode: 409,
+          code: 'BILL_VERSION_CONFLICT',
+          message: 'This bill was updated by another staff member. Refreshing latest state.',
+          details: null,
+        };
+      }
+      if (hint === 'INVENTORY_VERSION_CONFLICT') {
+        return {
+          statusCode: 409,
+          code: 'INVENTORY_VERSION_CONFLICT',
+          message: 'This inventory item was modified by another session. Refresh and try again.',
+          details: null,
+        };
+      }
       return {
         statusCode: 409,
         code: 'CONCURRENT_MODIFICATION',
@@ -701,6 +860,38 @@ const mapPostgresError = (err) => {
           statusCode: 404,
           code: 'SERVICE_REQUEST_NOT_FOUND',
           message: 'The requested service request was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'BILL_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'BILL_NOT_FOUND',
+          message: 'The requested bill was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'PAYMENT_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'PAYMENT_NOT_FOUND',
+          message: 'The requested payment was not found.',
+          details: null,
+        };
+      }
+      if (hint === 'SESSION_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'SESSION_NOT_FOUND',
+          message: 'The requested dining session was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'INVENTORY_ITEM_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'INVENTORY_ITEM_NOT_FOUND',
+          message: 'The requested inventory item was not found in this restaurant.',
           details: null,
         };
       }

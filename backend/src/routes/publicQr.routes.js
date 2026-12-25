@@ -13,6 +13,7 @@ import {
   guestOpenSessionHandler,
   guestPlaceOrderHandler,
 } from '../controllers/operations.controller.js';
+import { guestGetSessionBillsHandler } from '../controllers/billing.controller.js';
 
 const router = Router();
 
@@ -24,5 +25,6 @@ router.post('/orders', guestOrderLimiter, guestPlaceOrderHandler);
 router.get('/orders', guestReadLimiter, guestListOrdersHandler);
 router.post('/service-requests', guestServiceRequestLimiter, guestCreateServiceRequestHandler);
 router.get('/service-requests', guestReadLimiter, guestListServiceRequestsHandler);
+router.get('/bills', guestReadLimiter, guestGetSessionBillsHandler);
 
 export default router;

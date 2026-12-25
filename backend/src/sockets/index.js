@@ -421,6 +421,54 @@ export const emitServiceRequestUpdated = (restaurantId, serviceRequest) => {
   }
 };
 
+const toSanitizedGuestBill = (bill) => ({
+  id: bill.id,
+  billNumber: bill.billNumber,
+  status: bill.status,
+  currency: bill.currency,
+  totalAmount: bill.totalAmount,
+  amountPaid: bill.amountPaid,
+  balanceDue: bill.balanceDue,
+  updatedAt: bill.updatedAt || null,
+});
+
+export const emitBillCreated = (restaurantId, bill) => {
+  if (!ioInstance || !restaurantId || !bill) return;
+  // Waiter, Manager, and Owner ONLY — never kitchen
+  ioInstance.to(socketRooms.waiter(restaurantId)).emit('bill:created', { bill });
+  if (bill.sessionId) {
+    ioInstance
+      .to(socketRooms.session(bill.sessionId))
+      .emit('bill:created', { bill: toSanitizedGuestBill(bill) });
+  }
+};
+
+export const emitBillUpdated = (restaurantId, bill) => {
+  if (!ioInstance || !restaurantId || !bill) return;
+  // Waiter, Manager, and Owner ONLY — never kitchen
+  ioInstance.to(socketRooms.waiter(restaurantId)).emit('bill:updated', { bill });
+  if (bill.sessionId) {
+    ioInstance
+      .to(socketRooms.session(bill.sessionId))
+      .emit('bill:updated', { bill: toSanitizedGuestBill(bill) });
+  }
+};
+
+export const emitPaymentUpdated = (restaurantId, { bill, payment = null, refund = null } = {}) => {
+  if (!ioInstance || !restaurantId || !bill) return;
+  // Waiter, Manager, and Owner ONLY — never kitchen
+  ioInstance.to(socketRooms.waiter(restaurantId)).emit('payment:updated', {
+    bill,
+    payment,
+    refund,
+  });
+  if (bill.sessionId) {
+    ioInstance.to(socketRooms.session(bill.sessionId)).emit('payment:updated', {
+      bill: toSanitizedGuestBill(bill),
+    });
+  }
+};
+
 export const getSocketStatus = () => ({
   initialized: Boolean(ioInstance),
   connectedClients: ioInstance ? ioInstance.engine.clientsCount : 0,
