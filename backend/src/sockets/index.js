@@ -469,6 +469,34 @@ export const emitPaymentUpdated = (restaurantId, { bill, payment = null, refund 
   }
 };
 
+const emitToManagementSockets = (restaurantId, eventName, payload) => {
+  if (!ioInstance || !restaurantId) return;
+  for (const socket of ioInstance.sockets.sockets.values()) {
+    if (
+      socket.data?.mode === 'staff' &&
+      socket.data.restaurantId === restaurantId &&
+      ['owner', 'manager'].includes(socket.data.role)
+    ) {
+      socket.emit(eventName, payload);
+    }
+  }
+};
+
+export const emitReviewSubmitted = (restaurantId, review) => {
+  if (!restaurantId || !review) return;
+  emitToManagementSockets(restaurantId, 'review:submitted', { review });
+};
+
+export const emitReviewPublished = (restaurantId, review) => {
+  if (!restaurantId || !review) return;
+  emitToManagementSockets(restaurantId, 'review:published', { review });
+};
+
+export const emitReviewUpdated = (restaurantId, review) => {
+  if (!restaurantId || !review) return;
+  emitToManagementSockets(restaurantId, 'review:updated', { review });
+};
+
 export const getSocketStatus = () => ({
   initialized: Boolean(ioInstance),
   connectedClients: ioInstance ? ioInstance.engine.clientsCount : 0,

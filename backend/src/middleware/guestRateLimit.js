@@ -82,3 +82,10 @@ export const guestReadLimiter = createSlidingWindowLimiter({
   maxRequests: 90,
   keyPrefix: 'guest-read',
 });
+
+export const guestReviewLimiter = createSlidingWindowLimiter({
+  windowMs: 60_000,
+  maxRequests: 10,
+  keyPrefix: 'guest-review',
+  message: 'Too many review submissions. Please wait a moment and try again.',
+});

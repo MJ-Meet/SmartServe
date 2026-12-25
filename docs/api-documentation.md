@@ -284,6 +284,11 @@ All staff endpoints run via `req.supabase` under PostgreSQL RLS with zero servic
   - `GET/POST /api/restaurants/inventory/items` · `PATCH /api/restaurants/inventory/items/:itemId` · `POST /api/restaurants/inventory/items/:itemId/archive`
   - `GET /api/restaurants/inventory/movements` · `POST /api/restaurants/inventory/items/:itemId/movements` (idempotent `restock`, `wastage`, `spoilage`, `manual_adjustment`, `correction` with mandatory reason)
   - `GET/PUT /api/restaurants/inventory/recipes/:menuItemId` (recipe ingredients with unit-family validation and live availability check; automatic order stock deduction on `placed → accepted` and reversal on `accepted/preparing → cancelled`)
+- **Phase 14 Customer Reviews, Ratings &amp; Google Review APIs (`backend/src/routes/reviews.routes.js` &amp; `publicQr.routes.js`):**
+  - `GET /api/public/qr/reviews` &amp; `POST /api/public/qr/reviews` (Guest QR session token via `X-Guest-Session-Token`, rate-limited `10 req/min`; strictly requires `status = 'served'` order in the same session, 1 review per order, idempotent retries)
+  - `GET /api/restaurants/reviews/summary` &amp; `GET /api/restaurants/reviews` (Owner/Manager only — server-side averages, 1–5 star distribution, daily trends, search/date/status/rating filters)
+  - `POST /api/restaurants/reviews/:reviewId/moderate` &amp; `PUT /api/restaurants/reviews/:reviewId/response` (Owner/Manager only — auditable moderation history &amp; restaurant replies)
+  - `GET /api/restaurants/reviews/settings` (Owner/Manager) &amp; `PATCH /api/restaurants/reviews/settings` (Owner only — HTTPS-only Google review URL, auto-publish toggle, optional rating dimensions)
 - **Planned Operational APIs (Phases 5–13):**
   - **Phase 5 (Tables &amp; QR):** `/api/tables`, `/api/public/qr/:qrToken`
   - **Phases 6–9 (Orders &amp; Service):** `POST /api/public/qr/orders`, `/api/orders/kitchen`, `/api/public/qr/service-requests`

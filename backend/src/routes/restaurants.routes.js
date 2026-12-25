@@ -19,6 +19,7 @@ import menuRoutes from './menu.routes.js';
 import analyticsRoutes from './analytics.routes.js';
 import billingRoutes from './billing.routes.js';
 import inventoryRoutes from './inventory.routes.js';
+import reviewsRoutes from './reviews.routes.js';
 import {
   createInvitationHandler,
   getTeamHandler,
@@ -232,6 +233,15 @@ router.use(
   requireActiveProfile,
   requireRestaurantRole(STAFF_ADMIN_ROLES),
   analyticsRoutes
+);
+
+// Phase 14 Customer Reviews, Ratings & Moderation (Owner & Manager ONLY — kitchen/waiter denied 403)
+router.use(
+  '/reviews',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  reviewsRoutes
 );
 
 export default router;
