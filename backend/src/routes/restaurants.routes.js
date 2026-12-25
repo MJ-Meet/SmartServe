@@ -16,6 +16,7 @@ import {
   updateRestaurantSettingsHandler,
 } from '../controllers/dashboard.controller.js';
 import menuRoutes from './menu.routes.js';
+import billingRoutes from './billing.routes.js';
 import {
   createInvitationHandler,
   getTeamHandler,
@@ -201,6 +202,15 @@ router.post(
   requireActiveProfile,
   requireRestaurantRole(FLOOR_ROLES),
   updateServiceRequestStatusHandler
+);
+
+// Phase 8 Billing, Invoicing & Payment Management (Owner, Manager, Waiter — Kitchen denied 403)
+router.use(
+  '/billing',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(FLOOR_ROLES),
+  billingRoutes
 );
 
 export default router;

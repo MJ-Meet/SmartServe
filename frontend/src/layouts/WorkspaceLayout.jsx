@@ -231,6 +231,7 @@ export function WorkspaceLayout() {
     if (path.endsWith('/orders')) return 'Orders & KDS';
     if (path.endsWith('/kitchen')) return 'Kitchen Display';
     if (path.endsWith('/waiter')) return 'Waiter Operations';
+    if (path.endsWith('/billing')) return 'Billing & Payments';
     if (path.endsWith('/team')) return 'Team & Staff';
     if (path.endsWith('/settings')) return 'Settings';
     if (activeRole === 'kitchen') return 'Kitchen Overview';

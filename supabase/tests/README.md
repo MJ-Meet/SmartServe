@@ -32,6 +32,7 @@
 | `004` | [`004_post_migration_audit.sql`](../verification/004_post_migration_audit.sql) *(87 checks)* | [`004_dashboard_and_settings_security.sql`](004_dashboard_and_settings_security.sql) | [`004_settings_concurrency.test.mjs`](004_settings_concurrency.test.mjs) |
 | `005` | [`005_post_migration_audit.sql`](../verification/005_post_migration_audit.sql) *(89 cumulative checks across 55 functions)* | [`005_menu_and_storage_security.sql`](005_menu_and_storage_security.sql) · [`005_audit_negative.test.mjs`](005_audit_negative.test.mjs) | [`005_menu_concurrency.test.mjs`](005_menu_concurrency.test.mjs) |
 | `006` | [`006_post_migration_audit.sql`](../verification/006_post_migration_audit.sql) *(117 cumulative checks across 27 tables &amp; 74 functions)* | [`006_tables_orders_kds_waiter_security.sql`](006_tables_orders_kds_waiter_security.sql) | [`006_orders_concurrency.test.mjs`](006_orders_concurrency.test.mjs) |
+| `007` | [`007_post_migration_audit.sql`](../verification/007_post_migration_audit.sql) *(12 checks; exact 80 cumulative functions &amp; 5 indexes)* | [`007_analytics_security.sql`](007_analytics_security.sql) | N/A *(read-only analytics RPCs)* |
 
 ---
 
@@ -73,6 +74,8 @@ Executes true parallel PostgreSQL sessions via `psql` across `READ COMMITTED`, `
 - Concurrent invitation acceptance, quota exhaustion, and revoke-vs-accept races.
 - Concurrent settings updates (`S1`–`S3`), owner vs non-owner updates, and conflict serialization cleanly isolated from `updated_at` locks.
 - Concurrent menu &amp; storage races (`M005-C1`–`M005-C8`): `menu_currency_lock_version` `REPEATABLE READ` snapshot guard (`M005-C5`), post-lock membership revocation (`M005-C6`), concurrent byte-quota enforcement (`M005-C7`), and concurrent attachment optimistic version conflict (`M005-C8`).
+- Concurrent billing &amp; payment settlement races (`008_billing_concurrency.test.mjs`): parallel `generate_session_bill` on the same session and parallel full-balance `record_manual_payment` on the same bill (proving zero duplicate bills and zero overpayments).
+- Transactional billing security &amp; audit suites (`008_post_migration_audit.sql`, `008_billing_security.sql`): RBAC, discount/tax/service-charge math, partial payments, overpayment rejection, webhook replay protection, guest bill scoping, refunds, and kitchen/cross-tenant denial.
 
 </details>
 

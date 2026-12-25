@@ -188,6 +188,7 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
           { id: 'waiter', label: 'Service Requests', to: `${base}/waiter`, icon: 'BellRing', available: true },
           { id: 'tables', label: 'Tables & QR Codes', to: `${base}/tables`, icon: 'QrCode', available: true },
           { id: 'orders', label: 'Table Orders', to: `${base}/orders`, icon: 'ClipboardList', available: true },
+          { id: 'billing', label: 'Billing & Payments', to: `${base}/billing`, icon: 'Receipt', available: true },
         ],
       },
     ];
@@ -215,10 +216,10 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
     {
       group: 'Business',
       items: [
-        { id: 'billing', label: 'Billing', icon: 'Receipt', available: false, phase: 'Phase 8' },
-        { id: 'inventory', label: 'Inventory', icon: 'Package', available: false, phase: 'Phase 8' },
-        { id: 'analytics', label: 'Analytics', icon: 'BarChart3', available: false, phase: 'Phase 8' },
-        { id: 'reviews', label: 'Reviews', icon: 'MessageSquare', available: false, phase: 'Phase 8' },
+        { id: 'billing', label: 'Billing', to: `${base}/billing`, icon: 'Receipt', available: true },
+        { id: 'inventory', label: 'Inventory', icon: 'Package', available: false, phase: 'Phase 9' },
+        { id: 'analytics', label: 'Analytics', icon: 'BarChart3', available: false, phase: 'Phase 10' },
+        { id: 'reviews', label: 'Reviews', icon: 'MessageSquare', available: false, phase: 'Phase 11' },
       ],
     },
   ];
