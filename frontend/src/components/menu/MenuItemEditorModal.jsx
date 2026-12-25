@@ -95,6 +95,7 @@ export function MenuItemEditorModal({
   const [pendingFilePreview, setPendingFilePreview] = useState(null);
   const [saving, setSaving] = useState(false);
   const [imageBusy, setImageBusy] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const fileInputRef = useRef(null);
@@ -168,13 +169,11 @@ export function MenuItemEditorModal({
     onClose();
   };
 
-  const handleFileChange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processSelectedImageFile = async (file) => {
+    if (!file || imageBusy) return;
     const fileErr = validateImageFileSelection(file);
     if (fileErr) {
       setError(fileErr);
-      e.target.value = '';
       return;
     }
     setError('');
@@ -201,13 +200,44 @@ export function MenuItemEditorModal({
         if (gen === editorGenRef.current) {
           setImageBusy(false);
         }
-        e.target.value = '';
       }
     } else {
       if (pendingFilePreview) URL.revokeObjectURL(pendingFilePreview);
       setPendingFile(file);
       setPendingFilePreview(URL.createObjectURL(file));
     }
+  };
+
+  const handleFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await processSelectedImageFile(file);
+    e.target.value = '';
+  };
+
+  const handleImageDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!imageBusy && !isDragOver) {
+      setIsDragOver(true);
+    }
+  };
+
+  const handleImageDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setIsDragOver(false);
+  };
+
+  const handleImageDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    if (imageBusy) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    await processSelectedImageFile(file);
   };
 
   const handleRemoveImage = async () => {
@@ -596,13 +626,33 @@ export function MenuItemEditorModal({
                   </div>
                 </div>
 
-                {/* Dish Image Panel */}
+                {/* Dish Image Panel (Drag & Drop + Click to Browse) */}
                 <div className="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-3.5">
                   <div>
                     <span className="mb-2 block text-xs font-semibold text-ink">
                       Dish photo (optional)
                     </span>
-                    <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-lg border border-stone-200 bg-white">
+                    <div
+                      role="button"
+                      tabIndex={imageBusy ? -1 : 0}
+                      aria-label="Drag and drop dish photo or click to browse"
+                      onClick={() => !imageBusy && fileInputRef.current?.click()}
+                      onKeyDown={(e) => {
+                        if (!imageBusy && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                      onDragEnter={handleImageDragOver}
+                      onDragOver={handleImageDragOver}
+                      onDragLeave={handleImageDragLeave}
+                      onDrop={handleImageDrop}
+                      className={`relative flex aspect-[4/3] cursor-pointer items-center justify-center overflow-hidden rounded-lg border-2 border-dashed transition-colors ${
+                        isDragOver
+                          ? 'border-brand bg-brand/5'
+                          : 'border-stone-300 bg-white hover:border-brand/60'
+                      } ${imageBusy ? 'pointer-events-none opacity-60' : ''}`}
+                    >
                       {activePreviewSrc ? (
                         <img
                           src={activePreviewSrc}
@@ -610,9 +660,20 @@ export function MenuItemEditorModal({
                           className="h-full w-full object-cover"
                         />
                       ) : (
-                        <div className="flex flex-col items-center gap-1 text-ink-muted">
+                        <div className="flex flex-col items-center gap-1 px-3 text-center text-ink-muted">
                           <ImageIcon className="h-7 w-7" />
-                          <span className="text-[11px]">No photo uploaded</span>
+                          <span className="text-[11px] font-medium text-ink-secondary">
+                            Drag &amp; drop photo here
+                          </span>
+                          <span className="text-[10px]">
+                            or click to browse (JPG, PNG, WebP)
+                          </span>
+                        </div>
+                      )}
+                      {isDragOver && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-brand/85 text-white backdrop-blur-[1px]">
+                          <Upload className="h-6 w-6" />
+                          <span className="text-xs font-semibold">Drop food photo here</span>
                         </div>
                       )}
                     </div>
