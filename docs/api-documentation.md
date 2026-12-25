@@ -81,6 +81,54 @@
 
 ---
 
+## ✦ Implemented Endpoints (Phases 4–7 · Pending Hosted Migrations 005 & 006)
+
+### Phase 4 — Menu Management & Private Media (`owner`, `manager`)
+| Method &amp; Path | Purpose |
+| --- | --- |
+| `GET /api/restaurants/menu/summary` | Authoritative menu metrics (`get_restaurant_menu_summary`) |
+| `GET /api/restaurants/menu/categories` | List active/archived menu categories |
+| `POST /api/restaurants/menu/categories` | Create category (`create_menu_category`) |
+| `PATCH /api/restaurants/menu/categories/:categoryId` | Update category (`update_menu_category`) |
+| `POST /api/restaurants/menu/categories/reorder` | Atomic reorder (`reorder_menu_categories`) |
+| `POST /api/restaurants/menu/categories/:categoryId/archive` | Archive empty category (`archive_menu_category`) |
+| `POST /api/restaurants/menu/categories/:categoryId/restore` | Restore archived category &amp; prior visibility (`restore_menu_category`) |
+| `GET /api/restaurants/menu/items` | Paginated items with batched `300s` signed URLs |
+| `POST /api/restaurants/menu/items` | Create dish with variants &amp; modifiers (`create_menu_item`) |
+| `PATCH /api/restaurants/menu/items/:itemId` | Update dish with optimistic `version` (`update_menu_item`) |
+| `POST /api/restaurants/menu/items/:itemId/availability` | Toggle availability (`set_menu_item_availability`) |
+| `POST /api/restaurants/menu/items/:itemId/archive` | Archive dish (`archive_menu_item`) |
+| `POST /api/restaurants/menu/items/:itemId/restore` | Restore dish &amp; prior visibility (`restore_menu_item`) |
+| `POST /api/restaurants/menu/items/bulk` | Bulk availability/archive/category move (`bulk_update_menu_items`) |
+| `POST /api/restaurants/menu/items/:itemId/image` | Sanitize WebP via `sharp`, upload, SHA-256 read-back &amp; attach |
+| `DELETE /api/restaurants/menu/items/:itemId/image` | Detach &amp; clean up private dish image |
+| `GET /api/restaurants/menu/preview` | Authenticated digital menu preview |
+
+### Phase 5–7 — Staff Tables, KDS Orders &amp; Waiter Service Requests
+| Method &amp; Path | Role Scope | RPC / Purpose |
+| --- | --- | --- |
+| `GET /api/restaurants/tables` | `owner`, `manager`, `kitchen`, `waiter` | `list_restaurant_tables` (never exposes raw QR tokens) |
+| `POST /api/restaurants/tables` | `owner`, `manager` | `create_restaurant_table` (returns one-time raw `qrToken`) |
+| `PATCH /api/restaurants/tables/:tableId` | `owner`, `manager` | `update_restaurant_table` (optimistic `version`) |
+| `POST /api/restaurants/tables/:tableId/status` | `owner`, `manager` | `set_restaurant_table_active` (closes sessions &amp; evicts sockets on disable) |
+| `POST /api/restaurants/tables/:tableId/regenerate-qr` | `owner`, `manager` | `regenerate_table_qr_token` (rotates QR, closes sessions, evicts sockets) |
+| `GET /api/restaurants/orders` | `owner`, `manager`, `kitchen`, `waiter` | `list_restaurant_orders` (optional `?status=...` filter) |
+| `POST /api/restaurants/orders/:orderId/status` | Role-scoped (`kitchen` prep, `waiter` serve, `owner`/`manager` all) | `transition_order_status` (strict state machine + optimistic `version`) |
+| `GET /api/restaurants/service-requests` | `owner`, `manager`, `waiter` (`kitchen` `403`) | `list_restaurant_service_requests` |
+| `POST /api/restaurants/service-requests/:requestId/status` | `owner`, `manager`, `waiter` (`kitchen` `403`) | `update_service_request_status` (optimistic `version`) |
+
+### Phase 5 &amp; 7 — Public Guest QR Gateway (`/api/public/qr/*`, Rate-Limited)
+| Method &amp; Path | Auth Header | RPC / Purpose |
+| --- | --- | --- |
+| `POST /api/public/qr/session` | Body `{ qrToken }` | `guest_resolve_qr_and_open_session` + `300s` guest menu images |
+| `GET /api/public/qr/menu` | `X-Guest-Session-Token` | `guest_get_session_menu` + `300s` guest menu images |
+| `POST /api/public/qr/orders` | `X-Guest-Session-Token` + `Idempotency-Key` | `guest_place_order` (server-authoritative pricing &amp; tax) |
+| `GET /api/public/qr/orders` | `X-Guest-Session-Token` | `guest_list_session_orders` |
+| `POST /api/public/qr/service-requests` | `X-Guest-Session-Token` | `guest_create_service_request` (30s cooldown, max 5 open) |
+| `GET /api/public/qr/service-requests` | `X-Guest-Session-Token` | `guest_list_session_service_requests` |
+
+---
+
 ## ✦ Endpoint Deep-Dives
 
 <details open>

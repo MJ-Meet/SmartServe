@@ -10,6 +10,9 @@ let io;
 let sockPort;
 let closeSocketServer;
 let socketRooms;
+let evictRestaurantMemberSockets;
+let emitServiceRequestCreated;
+let emitOrderCreated;
 
 const connectSocketEIO = async (authPayload) => {
   const openRes = await fetch(`http://127.0.0.1:${sockPort}/socket.io/?EIO=4&transport=polling`);
@@ -38,6 +41,9 @@ test.before(async () => {
   const socketModule = await import('../src/sockets/index.js');
   closeSocketServer = socketModule.closeSocketServer;
   socketRooms = socketModule.socketRooms;
+  evictRestaurantMemberSockets = socketModule.evictRestaurantMemberSockets;
+  emitServiceRequestCreated = socketModule.emitServiceRequestCreated;
+  emitOrderCreated = socketModule.emitOrderCreated;
 
   httpServer = http.createServer();
   io = socketModule.initSocketServer(httpServer);
@@ -113,4 +119,62 @@ test('Socket.IO joins staff strictly to authorized role rooms and ignores arbitr
   assert.ok(waiterSocket.rooms.has(socketRooms.restaurant(TEST_IDS.REST_A)));
   assert.ok(waiterSocket.rooms.has(socketRooms.waiter(TEST_IDS.REST_A)));
   assert.equal(waiterSocket.rooms.has(socketRooms.kitchen(TEST_IDS.REST_A)), false);
+});
+
+test('Socket.IO rejects ambiguous credentials, isolates service_request events from kitchen, and evicts revoked staff immediately', async () => {
+  const ambiguous = await connectSocketEIO({
+    token: 'token-active-waiter',
+    guestSessionToken: 'a'.repeat(64),
+    restaurantId: TEST_IDS.REST_A,
+  });
+  assert.ok(
+    ambiguous.packet.startsWith('44') && ambiguous.packet.includes('AMBIGUOUS_SOCKET_CREDENTIALS')
+  );
+
+  // Connect a kitchen socket and a waiter socket via real WebSocket (if available) or Engine.IO
+  const kitchenConn = await connectSocketEIO({
+    token: 'token-active-kitchen',
+    restaurantId: TEST_IDS.REST_A,
+  });
+  const waiterConn = await connectSocketEIO({
+    token: 'token-active-waiter',
+    restaurantId: TEST_IDS.REST_A,
+  });
+
+  const kitchenSocket = io.sockets.sockets.get(JSON.parse(kitchenConn.packet.slice(2)).sid);
+  const waiterSocket = io.sockets.sockets.get(JSON.parse(waiterConn.packet.slice(2)).sid);
+  assert.ok(kitchenSocket && waiterSocket);
+
+  // Emit service_request:created -> waiter receives it, kitchen does NOT
+  emitServiceRequestCreated(TEST_IDS.REST_A, {
+    id: 'sr-1',
+    sessionId: null,
+    requestType: 'water',
+    status: 'pending',
+  });
+  // Emit order:created -> both kitchen and waiter receive it
+  emitOrderCreated(TEST_IDS.REST_A, {
+    id: 'ord-1',
+    sessionId: null,
+    orderNumber: 'ORD-TEST',
+    status: 'placed',
+  });
+
+  const kitchenPoll = await (
+    await fetch(`http://127.0.0.1:${sockPort}/socket.io/?EIO=4&transport=polling&sid=${kitchenConn.sid}`)
+  ).text();
+  const waiterPoll = await (
+    await fetch(`http://127.0.0.1:${sockPort}/socket.io/?EIO=4&transport=polling&sid=${waiterConn.sid}`)
+  ).text();
+
+  assert.equal(kitchenPoll.includes('service_request:created'), false, 'Kitchen must never receive service requests');
+  assert.ok(kitchenPoll.includes('order:created'), 'Kitchen must receive order:created');
+  assert.ok(waiterPoll.includes('service_request:created'), 'Waiter must receive service_request:created');
+  assert.ok(waiterPoll.includes('order:created'), 'Waiter must receive order:created');
+
+  // Evict kitchen user immediately without disconnecting waiter
+  const evictedCount = evictRestaurantMemberSockets(TEST_IDS.REST_A, kitchenSocket.data.userId, 'MEMBERSHIP_REVOKED');
+  assert.ok(evictedCount >= 1);
+  assert.equal(kitchenSocket.connected, false);
+  assert.equal(waiterSocket.connected, true);
 });

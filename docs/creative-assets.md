@@ -11,7 +11,7 @@
 <br/>
 
 ![Art](https://img.shields.io/badge/ART-BLENDER_5.3.1_CYCLES-C85A32?style=for-the-badge&labelColor=1A1714)
-![Footprint](https://img.shields.io/badge/TOTAL_WEBP-173.0_KiB-D4A86A?style=for-the-badge&labelColor=1A1714)
+![Footprint](https://img.shields.io/badge/TOTAL_WEBP-257.0_KiB-D4A86A?style=for-the-badge&labelColor=1A1714)
 ![Engine](https://img.shields.io/badge/RUNTIME_3D_OVERHEAD-ZERO-5A3D2B?style=for-the-badge&labelColor=1A1714)
 
 </div>

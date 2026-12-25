@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -31,7 +31,13 @@ const REQUEST_LABELS = {
 
 export function WaiterRequestsPage() {
   const { restaurantId: paramRestaurantId } = useParams();
-  const { activeRestaurant, activeWorkspace, activeRole, getTenantApiClient } = useAppContext();
+  const {
+    activeRestaurant,
+    activeWorkspace,
+    activeRole,
+    getTenantApiClient,
+    registerWorkspaceSocketCleanup,
+  } = useAppContext();
   const { session, sessionEpoch } = useAuth();
   const restaurant = activeRestaurant || activeWorkspace?.restaurant || null;
   const role = activeRole || activeWorkspace?.membership?.role || activeWorkspace?.role || null;
@@ -55,31 +61,60 @@ export function WaiterRequestsPage() {
   const [busyId, setBusyId] = useState(null);
   const [liveConnected, setLiveConnected] = useState(false);
 
+  const loadGenRef = useRef(0);
+  const activeContextKeyRef = useRef('');
+  activeContextKeyRef.current = `${restaurant?.id || ''}:${sessionEpoch}`;
+
   const loadAll = useCallback(async ({ silent = false } = {}) => {
     if (!services) {
       setLoading(false);
       return;
     }
+    const controller = new AbortController();
+    const gen = ++loadGenRef.current;
+    const expectedContext = `${restaurant?.id || ''}:${sessionEpoch}`;
     if (!silent) setLoading(true);
     try {
       const [reqList, ordList] = await Promise.all([
-        services.requests.listRequests({ includeClosed }),
-        services.orders.listOrders(['ready']),
+        services.requests.listRequests({ includeClosed }, controller.signal),
+        services.orders.listOrders(['ready'], controller.signal),
       ]);
+      if (
+        controller.signal.aborted ||
+        gen !== loadGenRef.current ||
+        activeContextKeyRef.current !== expectedContext
+      ) {
+        return;
+      }
       setRequests(reqList);
       setReadyOrders(ordList);
       setError('');
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        gen !== loadGenRef.current ||
+        activeContextKeyRef.current !== expectedContext
+      ) {
+        return;
+      }
       if (!silent) {
         setError(err?.response?.data?.error?.message || 'Unable to load floor service queue.');
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && gen === loadGenRef.current && activeContextKeyRef.current === expectedContext) {
+        setLoading(false);
+      }
     }
-  }, [services, includeClosed]);
+  }, [services, includeClosed, restaurant?.id, sessionEpoch]);
 
   useEffect(() => {
+    setRequests([]);
+    setReadyOrders([]);
+    setError('');
     loadAll();
+    return () => {
+      loadGenRef.current += 1;
+    };
   }, [loadAll]);
 
   useEffect(() => {
@@ -101,16 +136,21 @@ export function WaiterRequestsPage() {
         }
       },
     });
+    const unregisterCleanup =
+      typeof registerWorkspaceSocketCleanup === 'function'
+        ? registerWorkspaceSocketCleanup(() => sock.close())
+        : null;
     const poll = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadAll({ silent: true });
       }
     }, 12_000);
     return () => {
+      unregisterCleanup?.();
       sock.close();
       clearInterval(poll);
     };
-  }, [restaurant?.id, isFloorStaff, session?.access_token, loadAll]);
+  }, [restaurant?.id, isFloorStaff, session?.access_token, loadAll, registerWorkspaceSocketCleanup]);
 
   const handleUpdateRequest = async (reqItem, nextStatus) => {
     if (!services) return;
@@ -334,6 +374,14 @@ export function WaiterRequestsPage() {
                       Complete
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={busyId === r.id}
+                    onClick={() => handleUpdateRequest(r, 'cancelled')}
+                    className="rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-ink-secondary hover:bg-stone-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
                 </div>
               )}
             </article>

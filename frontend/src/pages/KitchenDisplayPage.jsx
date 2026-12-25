@@ -45,7 +45,13 @@ const formatElapsed = (iso, nowMs) => {
 };
 
 export function KitchenDisplayPage() {
-  const { activeRestaurant, activeWorkspace, activeRole, getTenantApiClient } = useAppContext();
+  const {
+    activeRestaurant,
+    activeWorkspace,
+    activeRole,
+    getTenantApiClient,
+    registerWorkspaceSocketCleanup,
+  } = useAppContext();
   const { session, sessionEpoch } = useAuth();
   const restaurant = activeRestaurant || activeWorkspace?.restaurant || null;
   const role = activeRole || activeWorkspace?.membership?.role || activeWorkspace?.role || null;
@@ -72,25 +78,52 @@ export function KitchenDisplayPage() {
 
   const soundRef = useRef(soundEnabled);
   soundRef.current = soundEnabled;
+  const loadGenRef = useRef(0);
+  const activeContextKeyRef = useRef('');
+  activeContextKeyRef.current = `${restaurant?.id || ''}:${sessionEpoch}`;
 
   const loadOrders = useCallback(async ({ silent = false } = {}) => {
     if (!service) return;
+    const controller = new AbortController();
+    const gen = ++loadGenRef.current;
+    const expectedContext = `${restaurant?.id || ''}:${sessionEpoch}`;
     if (!silent) setLoading(true);
     try {
-      const list = await service.listOrders();
+      const list = await service.listOrders(null, controller.signal);
+      if (
+        controller.signal.aborted ||
+        gen !== loadGenRef.current ||
+        activeContextKeyRef.current !== expectedContext
+      ) {
+        return;
+      }
       setOrders(list);
       setError('');
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        gen !== loadGenRef.current ||
+        activeContextKeyRef.current !== expectedContext
+      ) {
+        return;
+      }
       if (!silent) {
         setError(err?.response?.data?.error?.message || 'Unable to load kitchen orders.');
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && gen === loadGenRef.current && activeContextKeyRef.current === expectedContext) {
+        setLoading(false);
+      }
     }
-  }, [service]);
+  }, [service, restaurant?.id, sessionEpoch]);
 
   useEffect(() => {
+    setOrders([]);
+    setError('');
     loadOrders();
+    return () => {
+      loadGenRef.current += 1;
+    };
   }, [loadOrders]);
 
   // Live elapsed timer tick
@@ -118,16 +151,21 @@ export function KitchenDisplayPage() {
         }
       },
     });
+    const unregisterCleanup =
+      typeof registerWorkspaceSocketCleanup === 'function'
+        ? registerWorkspaceSocketCleanup(() => sock.close())
+        : null;
     const poll = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadOrders({ silent: true });
       }
     }, 12_000);
     return () => {
+      unregisterCleanup?.();
       sock.close();
       clearInterval(poll);
     };
-  }, [restaurant?.id, session?.access_token, loadOrders]);
+  }, [restaurant?.id, session?.access_token, loadOrders, registerWorkspaceSocketCleanup]);
 
   const handleTransition = async (order, nextStatus, note = null) => {
     if (!service) return;
