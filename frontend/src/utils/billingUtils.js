@@ -67,15 +67,24 @@ export const formatBillingMoney = (amount, currency = 'INR') => {
 
 export const buildPrintableInvoiceHtml = (detail, restaurantName = 'SmartServe Restaurant') => {
   const bill = detail?.bill || {};
-  const items = Array.isArray(detail?.items) ? detail.items : [];
-  const payments = Array.isArray(detail?.payments) ? detail.payments : [];
+  const items = Array.isArray(bill.items)
+    ? bill.items
+    : Array.isArray(detail?.items)
+      ? detail.items
+      : [];
+  const payments = Array.isArray(bill.payments)
+    ? bill.payments
+    : Array.isArray(detail?.payments)
+      ? detail.payments
+      : [];
   const currency = bill.currency || 'INR';
+  const paidAmount = bill.paidAmount ?? bill.amountPaid ?? 0;
 
   const rowsHtml = items
     .map(
       (it) => `
       <tr>
-        <td>${escapePrintHtml(it.itemName)}${it.variantLabel ? ` (${escapePrintHtml(it.variantLabel)})` : ''}</td>
+        <td>${escapePrintHtml(it.name || it.itemName)}${it.variantLabel ? ` (${escapePrintHtml(it.variantLabel)})` : ''}</td>
         <td style="text-align:center;">${escapePrintHtml(it.quantity)}</td>
         <td style="text-align:right;">${escapePrintHtml(formatBillingMoney(it.unitPrice, currency))}</td>
         <td style="text-align:right;">${escapePrintHtml(formatBillingMoney(it.lineTotal, currency))}</td>
@@ -86,11 +95,15 @@ export const buildPrintableInvoiceHtml = (detail, restaurantName = 'SmartServe R
   const paymentsHtml = payments
     .filter((p) => p.status === 'succeeded')
     .map(
-      (p) => `
+      (p) => {
+        const methodKey = p.paymentMethod || p.method;
+        const refCode = p.providerReference || p.referenceCode;
+        return `
       <tr>
-        <td>${escapePrintHtml(PAYMENT_METHOD_LABELS[p.method] || p.method)}${p.referenceCode ? ` (${escapePrintHtml(p.referenceCode)})` : ''}</td>
+        <td>${escapePrintHtml(PAYMENT_METHOD_LABELS[methodKey] || methodKey)}${refCode ? ` (${escapePrintHtml(refCode)})` : ''}</td>
         <td style="text-align:right;">${escapePrintHtml(formatBillingMoney(p.amount, p.currency || currency))}</td>
-      </tr>`
+      </tr>`;
+      }
     )
     .join('');
 
@@ -132,7 +145,7 @@ export const buildPrintableInvoiceHtml = (detail, restaurantName = 'SmartServe R
         <tr><td>Tax (${escapePrintHtml(bill.taxRatePercent ?? 0)}%)</td><td style="text-align:right;">${escapePrintHtml(formatBillingMoney(bill.taxAmount, currency))}</td></tr>
         ${Number(bill.serviceChargeAmount) > 0 ? `<tr><td>Service Charge (${escapePrintHtml(bill.serviceChargePercent ?? 0)}%)</td><td style="text-align:right;">${escapePrintHtml(formatBillingMoney(bill.serviceChargeAmount, currency))}</td></tr>` : ''}
         <tr class="grand"><td>Total</td><td style="text-align:right;">${escapePrintHtml(formatBillingMoney(bill.totalAmount, currency))}</td></tr>
-        <tr><td>Paid</td><td style="text-align:right;">${escapePrintHtml(formatBillingMoney(bill.amountPaid, currency))}</td></tr>
+        <tr><td>Paid</td><td style="text-align:right;">${escapePrintHtml(formatBillingMoney(paidAmount, currency))}</td></tr>
         <tr><td><strong>Balance Due</strong></td><td style="text-align:right;"><strong>${escapePrintHtml(formatBillingMoney(bill.balanceDue, currency))}</strong></td></tr>
       </tbody>
     </table>

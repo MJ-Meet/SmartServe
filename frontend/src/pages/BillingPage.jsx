@@ -199,7 +199,7 @@ export function BillingPage() {
         outstanding += Number(b.balanceDue || 0);
       }
       if (b.status !== 'cancelled') {
-        collected += Number(b.amountPaid || 0);
+        collected += Number(b.paidAmount ?? b.amountPaid ?? 0);
       }
     }
     return {
@@ -613,10 +613,10 @@ export function BillingPage() {
                   Itemized Breakdown
                 </p>
                 <ul className="divide-y divide-line text-xs">
-                  {(selectedDetail.items || []).map((it) => (
+                  {(selectedDetail.bill.items || selectedDetail.items || []).map((it) => (
                     <li key={it.id} className="flex justify-between gap-2 py-1.5">
                       <span>
-                        <strong>{it.quantity}×</strong> {it.itemName}
+                        <strong>{it.quantity}×</strong> {it.name || it.itemName}
                         {it.variantLabel ? ` (${it.variantLabel})` : ''}
                       </span>
                       <span className="font-medium">
@@ -652,7 +652,7 @@ export function BillingPage() {
                   </div>
                   <div className="flex justify-between text-emerald-700">
                     <span>Paid</span>
-                    <span>{formatBillingMoney(selectedDetail.bill.amountPaid, selectedDetail.bill.currency)}</span>
+                    <span>{formatBillingMoney(selectedDetail.bill.paidAmount ?? selectedDetail.bill.amountPaid ?? 0, selectedDetail.bill.currency)}</span>
                   </div>
                   <div className="flex justify-between font-bold text-amber-800">
                     <span>Balance Due</span>
@@ -675,7 +675,7 @@ export function BillingPage() {
                   )}
                 {canAdminBilling &&
                   selectedDetail.bill.status === 'issued' &&
-                  Number(selectedDetail.bill.amountPaid) === 0 && (
+                  Number(selectedDetail.bill.paidAmount ?? selectedDetail.bill.amountPaid ?? 0) === 0 && (
                     <button
                       type="button"
                       onClick={() => {
@@ -691,49 +691,53 @@ export function BillingPage() {
               </div>
 
               {/* Payments & Refunds History */}
-              {(selectedDetail.payments || []).length > 0 && (
+              {(selectedDetail.bill.payments || selectedDetail.payments || []).length > 0 && (
                 <div>
                   <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                     Payments
                   </p>
                   <ul className="space-y-2 text-xs">
-                    {selectedDetail.payments.map((p) => (
-                      <li
-                        key={p.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-line bg-canvas px-3 py-2"
-                      >
-                        <div>
-                          <p className="font-semibold text-ink">
-                            {PAYMENT_METHOD_LABELS[p.method] || p.method} ·{' '}
-                            {formatBillingMoney(p.amount, p.currency)}
-                          </p>
-                          <p className="text-[11px] text-ink-muted">
-                            Status: {p.status}
-                            {p.referenceCode ? ` · Ref: ${p.referenceCode}` : ''}
-                          </p>
-                        </div>
-                        {canAdminBilling && p.status === 'succeeded' && (
-                          <button
-                            type="button"
-                            onClick={() => openRefundModal(p)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] font-semibold text-ink hover:bg-canvas-subtle"
-                          >
-                            <RotateCcw className="h-3 w-3" /> Refund
-                          </button>
-                        )}
-                      </li>
-                    ))}
+                    {(selectedDetail.bill.payments || selectedDetail.payments || []).map((p) => {
+                      const methodKey = p.paymentMethod || p.method;
+                      const refCode = p.providerReference || p.referenceCode;
+                      return (
+                        <li
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-line bg-canvas px-3 py-2"
+                        >
+                          <div>
+                            <p className="font-semibold text-ink">
+                              {PAYMENT_METHOD_LABELS[methodKey] || methodKey} ·{' '}
+                              {formatBillingMoney(p.amount, p.currency)}
+                            </p>
+                            <p className="text-[11px] text-ink-muted">
+                              Status: {p.status}
+                              {refCode ? ` · Ref: ${refCode}` : ''}
+                            </p>
+                          </div>
+                          {canAdminBilling && p.status === 'succeeded' && (
+                            <button
+                              type="button"
+                              onClick={() => openRefundModal(p)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] font-semibold text-ink hover:bg-canvas-subtle"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Refund
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}
 
-              {(selectedDetail.refunds || []).length > 0 && (
+              {(selectedDetail.bill.refunds || selectedDetail.refunds || []).length > 0 && (
                 <div>
                   <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                     Refunds
                   </p>
                   <ul className="space-y-1.5 text-xs">
-                    {selectedDetail.refunds.map((r) => (
+                    {(selectedDetail.bill.refunds || selectedDetail.refunds || []).map((r) => (
                       <li
                         key={r.id}
                         className="flex justify-between rounded-xl border border-purple-200 bg-purple-50/60 px-3 py-2 text-purple-900"

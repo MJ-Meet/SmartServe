@@ -767,7 +767,7 @@ export function GuestQrPage() {
                     {(b.items || []).map((it) => (
                       <li key={it.id} className="flex justify-between py-1.5">
                         <span>
-                          <strong>{it.quantity}×</strong> {it.itemName}
+                          <strong>{it.quantity}×</strong> {it.name || it.itemName}
                           {it.variantLabel ? ` (${it.variantLabel})` : ''}
                         </span>
                         <span className="font-medium">
@@ -803,7 +803,7 @@ export function GuestQrPage() {
                     </div>
                     <div className="flex justify-between text-emerald-700">
                       <span>Verified Paid</span>
-                      <span>{formatMenuMoney(b.amountPaid, b.currency)}</span>
+                      <span>{formatMenuMoney(b.paidAmount ?? b.amountPaid ?? 0, b.currency)}</span>
                     </div>
                     <div className="flex justify-between font-bold text-amber-800">
                       <span>Balance Due</span>
