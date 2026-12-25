@@ -5,12 +5,14 @@ import {
   CheckCircle2,
   ChefHat,
   Clock,
+  ExternalLink,
   Image as ImageIcon,
   Minus,
   Plus,
   Receipt,
   Search,
   ShoppingBag,
+  Star,
   Trash2,
   UtensilsCrossed,
   X,
@@ -18,6 +20,8 @@ import {
 import { guestQrService } from '../services/operationsService';
 import { createRealtimeSocket } from '../services/socketClient';
 import { DIETARY_OPTIONS, formatMenuMoney } from '../utils/menuValidation';
+import { StarRatingInput } from '../components/reviews/StarRatingInput';
+import { validateReviewDraft } from '../utils/reviewsUtils';
 
 const DIETARY_LABELS = Object.fromEntries(DIETARY_OPTIONS.map((d) => [d.value, d.label]));
 
@@ -83,9 +87,26 @@ export function GuestQrPage() {
   const [orderError, setOrderError] = useState('');
   const [orderSuccess, setOrderSuccess] = useState('');
 
-  // Live orders, bills & service requests
+  // Live orders, bills, reviews & service requests
   const [orders, setOrders] = useState([]);
   const [bills, setBills] = useState([]);
+  const [reviewConfig, setReviewConfig] = useState({
+    reviewsEnabled: true,
+    googleReviewUrl: null,
+    dimensionsEnabled: { food: true, service: true, value: true },
+  });
+  const [submittedReviews, setSubmittedReviews] = useState([]);
+  const [reviewOrderTarget, setReviewOrderTarget] = useState(null);
+  const [revOverall, setRevOverall] = useState(0);
+  const [revFood, setRevFood] = useState(0);
+  const [revService, setRevService] = useState(0);
+  const [revValue, setRevValue] = useState(0);
+  const [revTitle, setRevTitle] = useState('');
+  const [revText, setRevText] = useState('');
+  const [revBusy, setRevBusy] = useState(false);
+  const [revError, setRevError] = useState('');
+  const [revDoneResult, setRevDoneResult] = useState(null);
+  const reviewIdemRef = useRef(null);
   const [serviceRequests, setServiceRequests] = useState([]);
   const [customReqMsg, setCustomReqMsg] = useState('');
   const [reqBusy, setReqBusy] = useState(false);
@@ -97,18 +118,76 @@ export function GuestQrPage() {
   const refreshLiveState = useCallback(async (tok) => {
     if (!tok) return;
     try {
-      const [ordList, reqList, billList] = await Promise.all([
+      const [ordList, reqList, billList, revData] = await Promise.all([
         guestQrService.listOrders(tok),
         guestQrService.listServiceRequests(tok),
         guestQrService.getBills(tok).catch(() => []),
+        guestQrService.getReviews(tok).catch(() => null),
       ]);
       setOrders(ordList);
       setServiceRequests(reqList);
       setBills(billList);
+      if (revData?.config) setReviewConfig(revData.config);
+      if (Array.isArray(revData?.reviews)) setSubmittedReviews(revData.reviews);
     } catch {
       // Silent refresh error; next tick will retry
     }
   }, []);
+
+  const reviewedOrderIds = useMemo(
+    () => new Set(submittedReviews.map((r) => r.orderId)),
+    [submittedReviews]
+  );
+
+  const openReviewModal = (ord) => {
+    reviewIdemRef.current = makeUuid();
+    setReviewOrderTarget(ord);
+    setRevOverall(0);
+    setRevFood(0);
+    setRevService(0);
+    setRevValue(0);
+    setRevTitle('');
+    setRevText('');
+    setRevError('');
+    setRevDoneResult(null);
+  };
+
+  const handleSubmitReview = async (e) => {
+    e.preventDefault();
+    if (!sessionToken || !reviewOrderTarget || revBusy) return;
+    const check = validateReviewDraft({
+      overallRating: revOverall,
+      reviewTitle: revTitle,
+      reviewText: revText,
+    });
+    if (!check.valid) {
+      setRevError(check.error);
+      return;
+    }
+    setRevBusy(true);
+    setRevError('');
+    try {
+      const data = await guestQrService.submitReview(sessionToken, {
+        orderId: reviewOrderTarget.id,
+        idempotencyKey: reviewIdemRef.current || makeUuid(),
+        overallRating: revOverall,
+        foodRating: revFood || null,
+        serviceRating: revService || null,
+        valueRating: revValue || null,
+        reviewTitle: revTitle.trim() || null,
+        reviewText: revText.trim() || null,
+      });
+      setRevDoneResult(data);
+      await refreshLiveState(sessionToken);
+    } catch (err) {
+      setRevError(
+        err?.response?.data?.error?.message ||
+          'Unable to submit feedback right now. Please try again.'
+      );
+    } finally {
+      setRevBusy(false);
+    }
+  };
 
   // Bootstrap QR session
   useEffect(() => {
@@ -635,6 +714,23 @@ export function GuestQrPage() {
                       <span>Total (incl. tax)</span>
                       <span>{formatMenuMoney(ord.totalAmount, ord.currency)}</span>
                     </div>
+                    {ord.status === 'served' && reviewConfig?.reviewsEnabled !== false && (
+                      <div className="mt-3 flex items-center justify-between border-t border-stone-100 pt-2.5">
+                        {reviewedOrderIds.has(ord.id) ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Feedback submitted — thank you!
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openReviewModal(ord)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" /> Rate Your Experience
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -1064,6 +1160,133 @@ export function GuestQrPage() {
             >
               {submittingOrder ? 'Sending to Kitchen…' : 'Place Order'}
             </button>
+          </div>
+        </div>
+      )}
+      {/* CUSTOMER FEEDBACK / REVIEW MODAL */}
+      {reviewOrderTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guest-review-modal-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 sm:rounded-2xl">
+            <div className="flex items-center justify-between">
+              <h2 id="guest-review-modal-title" className="text-base font-bold text-ink">
+                Rate Your Order · {reviewOrderTarget.orderNumber}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setReviewOrderTarget(null)}
+                className="rounded-lg p-1 text-ink-muted"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {revDoneResult ? (
+              <div className="mt-4 space-y-4 text-center">
+                <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-600" />
+                <div>
+                  <h3 className="text-base font-bold text-ink">Thank you for your feedback!</h3>
+                  <p className="mt-1 text-xs text-ink-secondary">
+                    Your review has been recorded for {restaurant?.name}.
+                  </p>
+                </div>
+                {revDoneResult.googleReviewUrl && (
+                  <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5">
+                    <p className="text-xs text-ink-secondary">
+                      Would you also like to share your experience publicly?
+                    </p>
+                    <a
+                      href={revDoneResult.googleReviewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover"
+                    >
+                      Share your experience on Google <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setReviewOrderTarget(null)}
+                  className="w-full rounded-xl border border-stone-300 py-2.5 text-xs font-semibold text-ink"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitReview} className="mt-4 space-y-4">
+                {revError && (
+                  <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-800">{revError}</div>
+                )}
+                <StarRatingInput
+                  label="Overall Experience"
+                  value={revOverall}
+                  onChange={setRevOverall}
+                  required
+                />
+                {reviewConfig?.dimensionsEnabled?.food !== false && (
+                  <StarRatingInput
+                    label="Food Quality (optional)"
+                    value={revFood}
+                    onChange={setRevFood}
+                    size="sm"
+                  />
+                )}
+                {reviewConfig?.dimensionsEnabled?.service !== false && (
+                  <StarRatingInput
+                    label="Service Quality (optional)"
+                    value={revService}
+                    onChange={setRevService}
+                    size="sm"
+                  />
+                )}
+                {reviewConfig?.dimensionsEnabled?.value !== false && (
+                  <StarRatingInput
+                    label="Value for Money (optional)"
+                    value={revValue}
+                    onChange={setRevValue}
+                    size="sm"
+                  />
+                )}
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
+                    Title (optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={revTitle}
+                    onChange={(e) => setRevTitle(e.target.value)}
+                    placeholder="Summarize your visit"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
+                    Written Feedback (optional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={1000}
+                    value={revText}
+                    onChange={(e) => setRevText(e.target.value)}
+                    placeholder="Tell us what you enjoyed or what we can improve…"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={revBusy || revOverall < 1}
+                  className="w-full rounded-xl bg-brand py-3 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
+                >
+                  {revBusy ? 'Submitting Feedback…' : 'Submit Review'}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}

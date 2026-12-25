@@ -77,6 +77,7 @@ Executes true parallel PostgreSQL sessions via `psql` across `READ COMMITTED`, `
 - Concurrent billing &amp; payment settlement races (`008_billing_concurrency.test.mjs`): parallel `generate_session_bill` on the same session and parallel full-balance `record_manual_payment` on the same bill (proving zero duplicate bills and zero overpayments).
 - Transactional billing security &amp; audit suites (`008_post_migration_audit.sql`, `008_billing_security.sql`): RBAC, discount/tax/service-charge math, partial payments, overpayment rejection, webhook replay protection, guest bill scoping, refunds, and kitchen/cross-tenant denial.
 - Inventory, recipe &amp; order-deduction suites (`009_post_migration_audit.sql`, `009_inventory_security.sql`, `009_inventory_concurrency.test.mjs`): unit conversions (`g`/`kg`, `ml`/`l`, `pcs`/`unit`), automatic deduction on `placed → accepted`, zero double deduction, safe reversal on `accepted → cancelled`, insufficient-stock rejection, wastage idempotency, waiter/kitchen/cross-tenant RBAC, and parallel order-acceptance stock races.
+- Customer reviews &amp; moderation suites (`010_post_migration_audit.sql`, `010_reviews_security.sql`): served-order eligibility, placed/cancelled rejection, duplicate prevention &amp; idempotency, HTTPS-only Google review URL validation, moderation transitions &amp; history, restaurant responses, and kitchen/waiter/cross-tenant denial.
 
 </details>
 

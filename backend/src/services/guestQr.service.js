@@ -3,6 +3,7 @@ import { createGuestMenuImageUrls } from './menuMedia.service.js';
 import {
   emitOrderCreated,
   emitPaymentUpdated,
+  emitReviewSubmitted,
   emitServiceRequestCreated,
 } from '../sockets/index.js';
 
@@ -135,6 +136,48 @@ export const processPaymentWebhookEvent = async ({
       bill: data.bill,
       payment: data.payment || null,
     });
+  }
+  return data;
+};
+
+export const getGuestSessionReviews = async (sessionToken) => {
+  const gateway = createGuestGatewayClient();
+  const { data, error } = await gateway.rpc('guest_get_session_reviews', {
+    p_session_token: sessionToken,
+  });
+  if (error) throw error;
+  return data;
+};
+
+export const submitGuestOrderReview = async (
+  sessionToken,
+  {
+    orderId,
+    idempotencyKey,
+    overallRating,
+    foodRating,
+    serviceRating,
+    valueRating,
+    reviewTitle,
+    reviewText,
+  }
+) => {
+  const gateway = createGuestGatewayClient();
+  const { data, error } = await gateway.rpc('guest_submit_order_review', {
+    p_session_token: sessionToken,
+    p_order_id: orderId,
+    p_idempotency_key: idempotencyKey,
+    p_overall_rating: overallRating,
+    p_food_rating: foodRating,
+    p_service_rating: serviceRating,
+    p_value_rating: valueRating,
+    p_review_title: reviewTitle,
+    p_review_text: reviewText,
+  });
+  if (error) throw error;
+
+  if (data?.review && data.replayed !== true && data.review.restaurantId) {
+    emitReviewSubmitted(data.review.restaurantId, data.review);
   }
   return data;
 };

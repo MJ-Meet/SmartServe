@@ -272,6 +272,16 @@ const P0001_HINT_MAP = Object.freeze({
     code: 'INVENTORY_ITEM_ARCHIVED',
     message: 'Cannot modify stock or link recipes for an archived inventory item.',
   },
+  ORDER_NOT_ELIGIBLE_FOR_REVIEW: {
+    statusCode: 409,
+    code: 'ORDER_NOT_ELIGIBLE_FOR_REVIEW',
+    message: 'Reviews can only be submitted after an order has been served.',
+  },
+  INVALID_REVIEW_TRANSITION: {
+    statusCode: 409,
+    code: 'INVALID_REVIEW_TRANSITION',
+    message: 'This review is already in the requested moderation status.',
+  },
 });
 
 const FORBIDDEN_HINT_MAP = Object.freeze({
@@ -349,6 +359,11 @@ const FORBIDDEN_HINT_MAP = Object.freeze({
     statusCode: 403,
     code: 'TABLE_INACTIVE',
     message: 'This table is currently inactive or its QR code has been rotated.',
+  },
+  REVIEWS_DISABLED: {
+    statusCode: 403,
+    code: 'REVIEWS_DISABLED',
+    message: 'Customer feedback is currently disabled for this restaurant.',
   },
   INSUFFICIENT_ROLE: {
     statusCode: 403,
@@ -648,6 +663,31 @@ const VALIDATION_22023_HINT_MAP = Object.freeze({
     code: 'INVALID_RECIPE_PAYLOAD',
     message: 'Recipe ingredients payload is invalid.',
   },
+  INVALID_REVIEW_RATING: {
+    statusCode: 400,
+    code: 'INVALID_REVIEW_RATING',
+    message: 'Ratings must be integers between 1 and 5.',
+  },
+  INVALID_REVIEW_TEXT: {
+    statusCode: 400,
+    code: 'INVALID_REVIEW_TEXT',
+    message: 'Review title, feedback, or response text length is invalid.',
+  },
+  INVALID_REVIEW_STATUS: {
+    statusCode: 400,
+    code: 'INVALID_REVIEW_STATUS',
+    message: 'Moderation target status must be published, hidden, or flagged.',
+  },
+  MODERATION_REASON_REQUIRED: {
+    statusCode: 400,
+    code: 'MODERATION_REASON_REQUIRED',
+    message: 'A moderation reason (2-250 characters) is required.',
+  },
+  INVALID_GOOGLE_REVIEW_URL: {
+    statusCode: 400,
+    code: 'INVALID_GOOGLE_REVIEW_URL',
+    message: 'Google review URL must be a valid HTTPS link.',
+  },
 });
 
 const sanitizeLogText = (raw) =>
@@ -723,6 +763,14 @@ const mapPostgresError = (err) => {
           statusCode: 409,
           code: 'DUPLICATE_INVENTORY_ITEM',
           message: 'An active inventory item with this name already exists.',
+          details: null,
+        };
+      }
+      if (hint === 'DUPLICATE_ORDER_REVIEW') {
+        return {
+          statusCode: 409,
+          code: 'DUPLICATE_ORDER_REVIEW',
+          message: 'A review has already been submitted for this order.',
           details: null,
         };
       }
@@ -832,6 +880,14 @@ const mapPostgresError = (err) => {
           details: null,
         };
       }
+      if (hint === 'REVIEW_VERSION_CONFLICT') {
+        return {
+          statusCode: 409,
+          code: 'REVIEW_VERSION_CONFLICT',
+          message: 'This review was updated in another session. Refresh and try again.',
+          details: null,
+        };
+      }
       return {
         statusCode: 409,
         code: 'CONCURRENT_MODIFICATION',
@@ -892,6 +948,14 @@ const mapPostgresError = (err) => {
           statusCode: 404,
           code: 'INVENTORY_ITEM_NOT_FOUND',
           message: 'The requested inventory item was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'REVIEW_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'REVIEW_NOT_FOUND',
+          message: 'The requested review was not found in this restaurant.',
           details: null,
         };
       }
