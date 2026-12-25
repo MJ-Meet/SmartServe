@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import {
   INVENTORY_UNIT_OPTIONS,
   MOVEMENT_TYPE_META,
@@ -47,12 +48,18 @@ const MOVEMENT_FILTERS = [
 ];
 
 export function InventoryPage() {
-  const { activeRestaurant, activeRole, tenantApiClient } = useAppContext();
+  const { activeRestaurant, activeRole, getTenantApiClient } = useAppContext();
+  const { sessionEpoch = 0 } = useAuth();
   const restaurantId = activeRestaurant?.id || null;
   const currency = activeRestaurant?.currency || 'INR';
 
   const canViewInventory = ['owner', 'manager', 'kitchen'].includes(activeRole);
   const canManageInventory = ['owner', 'manager'].includes(activeRole);
+
+  const tenantApiClient = useMemo(() => {
+    if (!restaurantId || !canViewInventory) return null;
+    return typeof getTenantApiClient === 'function' ? getTenantApiClient() : restaurantId;
+  }, [restaurantId, canViewInventory, getTenantApiClient, sessionEpoch]);
 
   const inventoryService = useMemo(
     () => (tenantApiClient ? createInventoryService(tenantApiClient) : null),

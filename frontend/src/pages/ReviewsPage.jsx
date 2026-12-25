@@ -40,17 +40,18 @@ const STATUS_FILTERS = [
 ];
 
 export function ReviewsPage() {
-  const { activeRestaurant, activeRole, tenantApiClient } = useAppContext();
-  const { session } = useAuth();
+  const { activeRestaurant, activeRole, getTenantApiClient } = useAppContext();
+  const { session, sessionEpoch = 0 } = useAuth();
   const restaurantId = activeRestaurant?.id || null;
 
   const canManageReviews = ['owner', 'manager'].includes(activeRole);
   const isOwner = activeRole === 'owner';
 
-  const reviewsService = useMemo(
-    () => (tenantApiClient ? createReviewsService(tenantApiClient) : null),
-    [tenantApiClient]
-  );
+  const reviewsService = useMemo(() => {
+    if (!restaurantId || !canManageReviews) return null;
+    const client = typeof getTenantApiClient === 'function' ? getTenantApiClient() : restaurantId;
+    return createReviewsService(client);
+  }, [restaurantId, canManageReviews, getTenantApiClient, sessionEpoch]);
 
   const [activeTab, setActiveTab] = useState('reviews'); // 'reviews' | 'settings'
   const [preset, setPreset] = useState('last_30_days');

@@ -37,18 +37,19 @@ const STATUS_FILTERS = [
 ];
 
 export function BillingPage() {
-  const { activeRestaurant, activeRole, tenantApiClient } = useAppContext();
-  const { session } = useAuth();
+  const { activeRestaurant, activeRole, getTenantApiClient } = useAppContext();
+  const { session, sessionEpoch = 0 } = useAuth();
   const restaurantId = activeRestaurant?.id || null;
   const currency = activeRestaurant?.currency || 'INR';
 
   const canAccessBilling = ['owner', 'manager', 'waiter'].includes(activeRole);
   const canAdminBilling = ['owner', 'manager'].includes(activeRole);
 
-  const billingService = useMemo(
-    () => (tenantApiClient ? createBillingService(tenantApiClient) : null),
-    [tenantApiClient]
-  );
+  const billingService = useMemo(() => {
+    if (!restaurantId || !canAccessBilling) return null;
+    const client = typeof getTenantApiClient === 'function' ? getTenantApiClient() : restaurantId;
+    return createBillingService(client);
+  }, [restaurantId, canAccessBilling, getTenantApiClient, sessionEpoch]);
 
   const [sessions, setSessions] = useState([]);
   const [bills, setBills] = useState([]);
