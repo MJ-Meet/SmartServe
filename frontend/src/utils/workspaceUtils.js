@@ -216,9 +216,10 @@ export const getWorkspaceNavigation = (role, restaurantId) => {
     {
       group: 'Business',
       items: [
+        { id: 'analytics', label: 'Analytics', to: `${base}/analytics`, icon: 'BarChart3', available: true },
+        { id: 'reports', label: 'Reports & CSV', to: `${base}/reports`, icon: 'ClipboardList', available: true },
         { id: 'billing', label: 'Billing', to: `${base}/billing`, icon: 'Receipt', available: true },
         { id: 'inventory', label: 'Inventory', icon: 'Package', available: false, phase: 'Phase 9' },
-        { id: 'analytics', label: 'Analytics', icon: 'BarChart3', available: false, phase: 'Phase 10' },
         { id: 'reviews', label: 'Reviews', icon: 'MessageSquare', available: false, phase: 'Phase 11' },
       ],
     },

@@ -16,6 +16,7 @@ import {
   updateRestaurantSettingsHandler,
 } from '../controllers/dashboard.controller.js';
 import menuRoutes from './menu.routes.js';
+import analyticsRoutes from './analytics.routes.js';
 import billingRoutes from './billing.routes.js';
 import {
   createInvitationHandler,
@@ -211,6 +212,15 @@ router.use(
   requireActiveProfile,
   requireRestaurantRole(FLOOR_ROLES),
   billingRoutes
+);
+
+// Phase 10 Advanced Analytics & Reporting (Owner & Manager ONLY — kitchen/waiter denied 403)
+router.use(
+  '/analytics',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(STAFF_ADMIN_ROLES),
+  analyticsRoutes
 );
 
 export default router;

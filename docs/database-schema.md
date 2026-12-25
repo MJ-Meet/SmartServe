@@ -46,7 +46,8 @@ erDiagram
 | `003` | [`20261213120000_staff_invitations_and_permissions.sql`](../supabase/migrations/20261213120000_staff_invitations_and_permissions.sql) | Staff invitations, hierarchy RPCs, staff audit logs, revokes direct `restaurant_members` writes | ✅ Applied |
 | `004` | [`20261214100000_owner_dashboard_and_settings.sql`](../supabase/migrations/20261214100000_owner_dashboard_and_settings.sql) | `settings_version`, owner dashboard &amp; settings RPCs, revokes direct `restaurants` writes | ✅ Applied |
 | `005` | [`20261215100000_menu_management_and_storage.sql`](../supabase/migrations/20261215100000_menu_management_and_storage.sql) | 9 menu &amp; storage tables, `menu-images` bucket, 26 menu/media RPCs (`+24` new) | ⏳ Pending Hosted |
-| `006` | [`20261221120000_tables_qr_orders_kds_service_requests.sql`](../supabase/migrations/20261221120000_tables_qr_orders_kds_service_requests.sql) | 7 tables (`restaurant_tables`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests`, `service_request_history`) + 19 hardened functions (cumulative `27` tables / `74` functions) | ⏳ Pending Hosted |
+| `006` | [`20261221120000_tables_qr_orders_kds_service_requests.sql`](../supabase/migrations/20261221120000_tables_qr_orders_kds_service_requests.sql) | 7 tables (`restaurant_tables`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests`, `service_request_history`) + 19 hardened functions | ✅ Applied |
+| `007` | [`20261225120000_analytics_and_reporting.sql`](../supabase/migrations/20261225120000_analytics_and_reporting.sql) | 5 composite analytics indexes + 6 owner/manager `SECURITY DEFINER` analytics &amp; reporting RPCs (cumulative `27` tables / `80` functions) | ⏳ Pending Hosted |
 
 ---
 
@@ -173,8 +174,9 @@ All Migration 001 functions are explicitly owned by `postgres`, use `SET search_
 | Migration | Target Phase | Planned Tables &amp; Composite Keys |
 | :---: | :---: | --- |
 | `005` | **Phase 4 / 4.1** *(Pending Hosted)* | `menu_categories`, `menu_items`, `menu_item_variants`, `menu_modifier_groups`, `menu_modifier_options`, `menu_item_media` (`content_sha256`), `menu_storage_policy_settings`, `restaurant_menu_storage_quotas`, `user_menu_upload_quotas` (fixed-window), `restaurants.menu_currency_lock_version`, `get_restaurant_menu_summary(uuid)`, `is_eligible_menu_admin(uuid)`, `service_role`-gated media publication RPCs, private `5 MB` `image/webp` Storage bucket `menu-images` + `digital_menu` dashboard readiness |
-| `006` | **Phase 5–6** | `public.tables`, `public.dining_sessions` (`UNIQUE (restaurant_id, table_id, id)`), `orders`, `order_items`, `order_status_history`, `service_requests` |
-| `007` | **Phase 11–12** | `public.inventory_items`, `public.bills` (3-column table/session composite FK + `UNIQUE (session_id)`) |
+| `006` | **Phases 5–7** *(Deployed Hosted)* | `restaurant_tables`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests` |
+| `007` | **Phase 10** *(Local Verified)* | Analytics &amp; BI read-only `SECURITY DEFINER` reporting RPCs (`get_analytics_overview`, `get_analytics_revenue_series`, `get_analytics_top_items`, `get_analytics_table_performance`, `get_analytics_staff_performance`, `get_analytics_orders_report`) |
+| `008` | **Phase 8** *(Local Verified)* | `bills`, `bill_items`, `payments`, `payment_events`, `refunds` (`NUMERIC(12,2)`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, floor-staff SELECT RLS, zero direct writes) + 10 hardened `SECURITY DEFINER` billing/payment/refund/webhook/guest RPCs (`32` cumulative public tables, `90` cumulative public functions) |
 
 ---
 
