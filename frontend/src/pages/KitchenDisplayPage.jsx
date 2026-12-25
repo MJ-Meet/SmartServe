@@ -111,7 +111,7 @@ export function KitchenDisplayPage() {
         setError(err?.response?.data?.error?.message || 'Unable to load kitchen orders.');
       }
     } finally {
-      if (!silent && gen === loadGenRef.current && activeContextKeyRef.current === expectedContext) {
+      if (gen === loadGenRef.current && activeContextKeyRef.current === expectedContext) {
         setLoading(false);
       }
     }
