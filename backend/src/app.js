@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { corsOptions } from './config/cors.js';
+import { securityHeaders } from './middleware/securityHeaders.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { notFoundHandler } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -11,6 +12,7 @@ export const createApp = () => {
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(securityHeaders);
   app.use(cors(corsOptions));
   app.use(
     express.json({
