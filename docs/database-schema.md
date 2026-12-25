@@ -177,6 +177,7 @@ All Migration 001 functions are explicitly owned by `postgres`, use `SET search_
 | `006` | **Phases 5–7** *(Deployed Hosted)* | `restaurant_tables`, `dining_sessions`, `orders`, `order_items`, `order_status_history`, `service_requests` |
 | `007` | **Phase 10** *(Local Verified)* | Analytics &amp; BI read-only `SECURITY DEFINER` reporting RPCs (`get_analytics_overview`, `get_analytics_revenue_series`, `get_analytics_top_items`, `get_analytics_table_performance`, `get_analytics_staff_performance`, `get_analytics_orders_report`) |
 | `008` | **Phase 8** *(Local Verified)* | `bills`, `bill_items`, `payments`, `payment_events`, `refunds` (`NUMERIC(12,2)`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, floor-staff SELECT RLS, zero direct writes) + 10 hardened `SECURITY DEFINER` billing/payment/refund/webhook/guest RPCs (`32` cumulative public tables, `90` cumulative public functions) |
+| `009` | **Phase 9** *(Local Verified)* | `inventory_items`, `menu_item_recipes`, `inventory_movements` (`NUMERIC(12,3)` quantities, `ENABLE` + `FORCE ROW LEVEL SECURITY`, composite tenant FKs, zero direct writes) + `trg_30_orders_inventory_sync` (automatic order acceptance deduction &amp; cancellation reversal) + 11 hardened functions (`35` cumulative public tables, `101` cumulative public functions) |
 
 ---
 

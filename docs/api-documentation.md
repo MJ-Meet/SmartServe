@@ -279,6 +279,11 @@ All staff endpoints run via `req.supabase` under PostgreSQL RLS with zero servic
   - `POST /api/restaurants/billing/refunds` (Owner/Manager only; idempotent partial/full refund with over-refund protection)
   - `GET /api/public/qr/bills` (Guest QR session token via `X-Guest-Session-Token`; read-only itemized bill &amp; verified payment status)
   - `POST /api/public/payments/webhook/:provider` (HMAC-SHA256 `X-Payment-Signature` verified via `crypto.timingSafeEqual` against `PAYMENT_WEBHOOK_SECRET`; idempotent replay protection via `payment_events`)
+- **Phase 9 Inventory &amp; Recipe Management APIs (`backend/src/routes/inventory.routes.js`, Owner/Manager/Kitchen read; Owner/Manager write; Waiter denied `403`):**
+  - `GET /api/restaurants/inventory/summary` (Owner/Manager only — total items, low-stock/out-of-stock alerts, inventory valuation, 7-day consumption, recent movements)
+  - `GET/POST /api/restaurants/inventory/items` · `PATCH /api/restaurants/inventory/items/:itemId` · `POST /api/restaurants/inventory/items/:itemId/archive`
+  - `GET /api/restaurants/inventory/movements` · `POST /api/restaurants/inventory/items/:itemId/movements` (idempotent `restock`, `wastage`, `spoilage`, `manual_adjustment`, `correction` with mandatory reason)
+  - `GET/PUT /api/restaurants/inventory/recipes/:menuItemId` (recipe ingredients with unit-family validation and live availability check; automatic order stock deduction on `placed → accepted` and reversal on `accepted/preparing → cancelled`)
 - **Planned Operational APIs (Phases 5–13):**
   - **Phase 5 (Tables &amp; QR):** `/api/tables`, `/api/public/qr/:qrToken`
   - **Phases 6–9 (Orders &amp; Service):** `POST /api/public/qr/orders`, `/api/orders/kitchen`, `/api/public/qr/service-requests`

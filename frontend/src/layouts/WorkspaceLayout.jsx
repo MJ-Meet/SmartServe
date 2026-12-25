@@ -232,6 +232,7 @@ export function WorkspaceLayout() {
     if (path.endsWith('/kitchen')) return 'Kitchen Display';
     if (path.endsWith('/waiter')) return 'Waiter Operations';
     if (path.endsWith('/billing')) return 'Billing & Payments';
+    if (path.endsWith('/inventory')) return 'Inventory & Recipes';
     if (path.endsWith('/analytics')) return 'Analytics';
     if (path.endsWith('/reports')) return 'Reports & CSV';
     if (path.endsWith('/team')) return 'Team & Staff';

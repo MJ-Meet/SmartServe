@@ -18,6 +18,7 @@ import {
 import menuRoutes from './menu.routes.js';
 import analyticsRoutes from './analytics.routes.js';
 import billingRoutes from './billing.routes.js';
+import inventoryRoutes from './inventory.routes.js';
 import {
   createInvitationHandler,
   getTeamHandler,
@@ -42,6 +43,7 @@ import {
 const router = Router();
 const STAFF_ADMIN_ROLES = Object.freeze(['owner', 'manager']);
 const FLOOR_ROLES = Object.freeze(['owner', 'manager', 'waiter']);
+const KITCHEN_OPS_ROLES = Object.freeze(['owner', 'manager', 'kitchen']);
 const OWNER_ONLY_ROLES = Object.freeze(['owner']);
 
 // First-time onboarding requires requireAuth ONLY (not requireActiveProfile) so
@@ -212,6 +214,15 @@ router.use(
   requireActiveProfile,
   requireRestaurantRole(FLOOR_ROLES),
   billingRoutes
+);
+
+// Phase 9 Inventory & Recipe Management (Owner, Manager, Kitchen — Waiter denied 403)
+router.use(
+  '/inventory',
+  requireAuth,
+  requireActiveProfile,
+  requireRestaurantRole(KITCHEN_OPS_ROLES),
+  inventoryRoutes
 );
 
 // Phase 10 Advanced Analytics & Reporting (Owner & Manager ONLY — kitchen/waiter denied 403)

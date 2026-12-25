@@ -257,6 +257,21 @@ const P0001_HINT_MAP = Object.freeze({
     code: 'WEBHOOK_AMOUNT_MISMATCH',
     message: 'Webhook payment amount or currency does not match the initiated payment.',
   },
+  INSUFFICIENT_INVENTORY_STOCK: {
+    statusCode: 409,
+    code: 'INSUFFICIENT_INVENTORY_STOCK',
+    message: 'Insufficient ingredient stock to complete this operation.',
+  },
+  INVENTORY_ITEM_IN_USE: {
+    statusCode: 409,
+    code: 'INVENTORY_ITEM_IN_USE',
+    message: 'Remove this ingredient from active menu recipes before archiving it.',
+  },
+  INVENTORY_ITEM_ARCHIVED: {
+    statusCode: 409,
+    code: 'INVENTORY_ITEM_ARCHIVED',
+    message: 'Cannot modify stock or link recipes for an archived inventory item.',
+  },
 });
 
 const FORBIDDEN_HINT_MAP = Object.freeze({
@@ -598,6 +613,41 @@ const VALIDATION_22023_HINT_MAP = Object.freeze({
     code: 'INVALID_REFUND_INPUT',
     message: 'A positive refund amount and non-empty reason are required.',
   },
+  INVALID_INVENTORY_NAME: {
+    statusCode: 400,
+    code: 'INVALID_INVENTORY_NAME',
+    message: 'Inventory item name must be between 1 and 120 characters.',
+  },
+  INVALID_INVENTORY_UNIT: {
+    statusCode: 400,
+    code: 'INVALID_INVENTORY_UNIT',
+    message: 'Unsupported measurement unit. Use kg, g, l, ml, pcs, or unit.',
+  },
+  INCOMPATIBLE_INVENTORY_UNIT: {
+    statusCode: 400,
+    code: 'INCOMPATIBLE_INVENTORY_UNIT',
+    message: 'Recipe unit is not compatible with the ingredient stock unit.',
+  },
+  INVALID_INVENTORY_QUANTITY: {
+    statusCode: 400,
+    code: 'INVALID_INVENTORY_QUANTITY',
+    message: 'Inventory quantity, minimum stock, or cost value is invalid.',
+  },
+  INVALID_MOVEMENT_TYPE: {
+    statusCode: 400,
+    code: 'INVALID_MOVEMENT_TYPE',
+    message: 'Unsupported stock movement type.',
+  },
+  MOVEMENT_REASON_REQUIRED: {
+    statusCode: 400,
+    code: 'MOVEMENT_REASON_REQUIRED',
+    message: 'A clear reason (2-250 characters) is required for every stock adjustment.',
+  },
+  INVALID_RECIPE_PAYLOAD: {
+    statusCode: 400,
+    code: 'INVALID_RECIPE_PAYLOAD',
+    message: 'Recipe ingredients payload is invalid.',
+  },
 });
 
 const sanitizeLogText = (raw) =>
@@ -665,6 +715,14 @@ const mapPostgresError = (err) => {
           statusCode: 409,
           code: 'TABLE_NUMBER_DUPLICATE',
           message: 'A table with this number already exists in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'DUPLICATE_INVENTORY_ITEM') {
+        return {
+          statusCode: 409,
+          code: 'DUPLICATE_INVENTORY_ITEM',
+          message: 'An active inventory item with this name already exists.',
           details: null,
         };
       }
@@ -766,6 +824,14 @@ const mapPostgresError = (err) => {
           details: null,
         };
       }
+      if (hint === 'INVENTORY_VERSION_CONFLICT') {
+        return {
+          statusCode: 409,
+          code: 'INVENTORY_VERSION_CONFLICT',
+          message: 'This inventory item was modified by another session. Refresh and try again.',
+          details: null,
+        };
+      }
       return {
         statusCode: 409,
         code: 'CONCURRENT_MODIFICATION',
@@ -818,6 +884,14 @@ const mapPostgresError = (err) => {
           statusCode: 404,
           code: 'SESSION_NOT_FOUND',
           message: 'The requested dining session was not found in this restaurant.',
+          details: null,
+        };
+      }
+      if (hint === 'INVENTORY_ITEM_NOT_FOUND') {
+        return {
+          statusCode: 404,
+          code: 'INVENTORY_ITEM_NOT_FOUND',
+          message: 'The requested inventory item was not found in this restaurant.',
           details: null,
         };
       }
